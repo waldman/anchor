@@ -189,11 +189,6 @@ RestartSec=30s
 StandardOutput=journal
 StandardError=journal
 
-NoNewPrivileges=true
-ProtectSystem=strict
-ReadWritePaths=/var/lib/anchor
-ProtectHome=true
-
 [Install]
 WantedBy=multi-user.target
 EOF
