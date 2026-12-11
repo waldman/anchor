@@ -15,7 +15,8 @@ import (
 	"github.com/waldman/anchor/state"
 )
 
-const Version = "0.3.1"
+// Version is set at release time by goreleaser (-X ldflag) from the git tag.
+var Version = "dev"
 
 type Daemon struct {
 	cfg      *config.Config
