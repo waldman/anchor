@@ -77,3 +77,9 @@ automatically. Variables only — no host-specific tasks.
 
 **Anchor.** Binary: `anchor`. Config: `/etc/anchor/anchor.toml`.
 Working directory: `/var/lib/anchor/`. Systemd unit: `anchor.service`.
+
+The systemd unit carries no sandboxing (`ProtectSystem`, `ProtectHome`,
+`NoNewPrivileges`, etc.). Anchor's children are Ansible runs that must write
+anywhere on the host; any confinement applied to the daemon applies to them
+too and breaks the apply. The trust boundary is write access to the S3 bucket,
+not the unit file.
