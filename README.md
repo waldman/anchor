@@ -259,6 +259,10 @@ sudo systemctl daemon-reload
 sudo systemctl enable --now anchor
 ```
 
+The unit is deliberately unsandboxed: no `ProtectSystem`, `ProtectHome` or
+`NoNewPrivileges`. Hardening would apply to the Ansible runs Anchor spawns and
+make every apply fail (read-only filesystem). Do not add it back.
+
 ---
 
 ## install.sh options
