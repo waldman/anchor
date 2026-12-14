@@ -14,6 +14,7 @@
 #   --access-key-id     AWS access key ID
 #   --secret-access-key AWS secret access key
 #   --aws-profile       AWS credentials profile
+#   --secret-prefix     Secrets Manager prefix, written to [secrets].prefix
 #   --version           Anchor version to install (default: latest)
 #   --install-dir       Binary install directory (default: /usr/local/bin)
 #   --setup-systemd     Install and enable systemd service
@@ -30,6 +31,7 @@ POLL_INTERVAL="5m"
 ACCESS_KEY_ID=""
 SECRET_ACCESS_KEY=""
 AWS_PROFILE=""
+SECRET_PREFIX=""
 VERSION=""
 INSTALL_DIR="/usr/local/bin"
 SETUP_SYSTEMD=false
@@ -71,6 +73,7 @@ while [[ $# -gt 0 ]]; do
     --access-key-id)     ACCESS_KEY_ID="$2";     shift 2 ;;
     --secret-access-key) SECRET_ACCESS_KEY="$2"; shift 2 ;;
     --aws-profile)       AWS_PROFILE="$2";       shift 2 ;;
+    --secret-prefix)     SECRET_PREFIX="$2";     shift 2 ;;
     --version)           VERSION="$2";           shift 2 ;;
     --install-dir)       INSTALL_DIR="$2";       shift 2 ;;
     --setup-systemd)     SETUP_SYSTEMD=true;     shift ;;
@@ -162,6 +165,17 @@ EOF
 
 [state]
 dynamodb_table = "${DYNAMODB_TABLE}"
+EOF
+
+  if [[ -n "$SECRET_PREFIX" ]]; then
+    cat >> "$CONFIG_FILE" <<EOF
+
+[secrets]
+prefix = "${SECRET_PREFIX}"
+EOF
+  fi
+
+  cat >> "$CONFIG_FILE" <<EOF
 
 [log]
 level  = "info"

@@ -91,6 +91,9 @@ format = "json"    # optional — json / text. Default: json
 |---|---|---|---|---|
 | `prefix` | string | no | `""` | Passed to Ansible as the `anchor_secret_prefix` extra-var. Absent = extra-var not injected. See 08_secrets.md. |
 
+`install.sh --secret-prefix <prefix>` writes this section; without the flag the
+installer omits it.
+
 ### `[log]`
 
 | Field | Type | Required | Default | Notes |
