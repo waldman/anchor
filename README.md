@@ -106,7 +106,7 @@ Full reference: [`anchor.toml.example`](anchor.toml.example)
 | `aws.profile` | no | — | Named AWS profile |
 | `state.dynamodb_table` | yes | — | DynamoDB table name for fleet state |
 | `state.ttl_days` | no | `15` | Days before stale records are purged |
-| `secrets.prefix` | no | — | Passed to Ansible as `anchor_secret_prefix`. See [Secrets](#secrets). |
+| `secrets.prefix` | no | — | Passed to Ansible as `anchor_secret_prefix`. See [Secrets](#secrets). Set at install with `--secret-prefix`. |
 | `log.level` | no | `info` | `debug` / `info` / `warn` / `error` |
 | `log.format` | no | `json` | `json` / `text` |
 
@@ -277,6 +277,7 @@ make every apply fail (read-only filesystem). Do not add it back.
 | `--access-key-id` | no | AWS access key |
 | `--secret-access-key` | no | AWS secret key |
 | `--aws-profile` | no | AWS profile name |
+| `--secret-prefix` | no | Secrets Manager prefix, written to `[secrets].prefix` (omitted when not set) |
 | `--version` | no | Anchor version to install (default: latest) |
 | `--install-dir` | no | Binary install path (default: `/usr/local/bin`) |
 | `--setup-systemd` | no | Install and enable systemd service |
