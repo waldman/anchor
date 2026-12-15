@@ -262,10 +262,13 @@ Collected fresh on every write; a collection error drops the field, never the
 run. IPv6, gateway and DNS settings are not published.
 
 The members of a node are the hosts whose record has that `node`, read through
-the `node-index` index (see the create-table command above). Records are
-refreshed every poll with reconcile on, so `apply_time` is a heartbeat; members
-must run with `reconcile = true`. See
-[`specs/10_networking.md`](specs/10_networking.md).
+the `node-index` index (see the create-table command above). Roles read them with
+the [`anchor_hosts`](https://github.com/waldman/ansible-collection-anchor) lookup
+plugin.
+
+A host is a member as long as its record is in the table, that is until
+`ttl_days` after its last write. Keep `reconcile = true` so every poll renews it.
+See [`specs/10_networking.md`](specs/10_networking.md).
 
 ---
 
