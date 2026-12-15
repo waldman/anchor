@@ -47,11 +47,16 @@ web-02.example.com
 The canary check happens **after** sha comparison but **before** download:
 
 1. sha changed → check canary
-2. Canary: skip → log reason, write `skipped` state to DynamoDB, back to Idle
-3. Canary: apply → proceed to download
+2. Canary: apply → proceed to download
+3. Canary: skip → the host holds at `last_sha`:
+   - `reconcile = true` and `last_sha` set → reconcile `last_sha` (see
+     `03_daemon_loop.md`). The record shows `sha=<last_sha>`,
+     `trigger=reconcile` — what is actually on the host.
+   - otherwise → log reason, write `skipped` with the candidate sha, back to Idle.
 
-A skipped apply is recorded in DynamoDB with `status: skipped` and the candidate
-sha. This lets operators see which machines are holding back from a canary sha.
+Either way a held-back host is visible: its record's `sha` is not the canary
+sha. `skipped` appears only when no reconcile runs (`reconcile = false`, or a
+host that has never applied anything).
 
 ## S3 Error Handling
 
@@ -64,7 +69,8 @@ apply. Retry on next poll.
 1. Push new tree to `commits/<sha>/`
 2. Create `canary.txt` listing one or two hostnames
 3. Flip `current` to new sha
-4. Monitor DynamoDB: canary machines apply, rest show `skipped`
+4. Monitor DynamoDB: canary machines show the new sha; the rest still show the
+   previous sha (or `skipped` with `reconcile = false`)
 5. Validate canary machines are healthy
 6. Delete or empty `canary.txt` — on next poll, full fleet applies
 
