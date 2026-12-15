@@ -19,12 +19,15 @@
   "status": "success",
   "apply_time": "2026-08-10T14:23:01Z",
   "duration_s": 47,
+  "trigger": "reconcile",
+  "changed_count": 0,
   "daemon_version": "1.2.3",
   "error": ""
 }
 ```
 
-Written after every apply event (success, failed, skipped). Overwritten in place.
+Written after every run (success, failed) and every `skipped` event. Overwritten
+in place. With `reconcile = true` that is once per tick.
 Human-readable via `cat /var/lib/anchor/state.json`.
 
 `error` is empty string on success/skipped. Contains the error message on failure.
@@ -48,6 +51,8 @@ Table size equals fleet size, permanently.
 | `status` | String | `success` / `failed` / `skipped` |
 | `apply_time` | String | ISO8601 UTC |
 | `duration_s` | Number | 0 for `skipped` |
+| `trigger` | String | `sha_change` / `reconcile`. Absent on `skipped` (no run) |
+| `changed_count` | Number | `changed=N` from the Ansible recap. Absent on `skipped`, and when the recap could not be read |
 | `daemon_version` | String | semver |
 | `error` | String | empty unless `status=failed` |
 | `ttl` | Number | Unix timestamp — `apply_time + ttl_days * 86400` |
@@ -62,9 +67,17 @@ If a machine is decommissioned and stops writing, its record auto-purges after
 
 ### Write Behaviour
 
-- **Success:** write `status=success`, `sha=<new sha>`, `duration_s=<n>`
-- **Failed:** write `status=failed`, `sha=<candidate sha>`, `error=<message>`
+- **Success:** write `status=success`, `sha=<sha run>`, `duration_s=<n>`,
+  `trigger`, `changed_count`
+- **Failed:** write `status=failed`, `sha=<sha run>`, `error=<message>`,
+  `trigger`, `changed_count`
 - **Skipped:** write `status=skipped`, `sha=<candidate sha>`, `duration_s=0`
+
+`<sha run>` is the new sha for `trigger=sha_change` and `last_sha` for
+`trigger=reconcile`.
+
+With `reconcile = true` every host writes one record per tick. At
+`poll_interval = 5m` that is 288 `PutItem` calls per host per day.
 
 DynamoDB write failure is **non-fatal**. Log the error and continue. The apply
 already completed; losing the fleet record is an observability loss, not an
@@ -79,6 +92,14 @@ operators are managing records per-machine interactively.
 ```
 Scan → filter sha == <expected sha>
 ```
+
+**Drifted machines (a reconcile run had to change something):**
+```
+Scan → filter trigger == "reconcile" AND changed_count > 0
+```
+
+The table holds only the latest record per host, so this shows drift corrected
+on the most recent tick. The daemon log (`warn`) keeps the history.
 
 **Failed machines:**
 ```

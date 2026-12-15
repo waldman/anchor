@@ -2,8 +2,10 @@
 
 ## Responsibility
 
-The runner executes `ansible-playbook` as a subprocess within the downloaded sha
-tree, captures output, and returns success or failure.
+The runner executes `ansible-playbook` as a subprocess within a sha tree,
+captures output, and returns success or failure plus the number of changed
+tasks read from the recap. It has two modes: **apply** (daemon runs) and
+**check** (`--dry`, see `09_dry_run.md`).
 
 ## Invocation
 
@@ -16,7 +18,11 @@ ansible-playbook \
   nodes/<node>.yml
 ```
 
-Working directory: `working_dir/current/` (the root of the active sha tree).
+Working directory: the root of the sha tree being run — `staging/<sha>/` for a
+`sha_change` run, `current/` for a reconcile run, `dry/<sha>/` for `--dry`
+(see `03_daemon_loop.md`).
+
+Check mode adds `--check --diff` to the same invocation; nothing else differs.
 `ansible.cfg` at the tree root is picked up automatically by Ansible.
 
 ## Injected Extra-Vars
@@ -61,15 +67,40 @@ The runner does not set `ANSIBLE_ROLES_PATH` or other env vars — the tree's
 - stdout and stderr are both captured and logged as structured fields at `info`
   level during the run (streamed, not buffered)
 - On failure: full stdout + stderr included in the log at `error` level
-- On success: summary line logged at `info` level
+- On success: summary line logged at `info` level, including `changed_count`
+- In check mode the output is also streamed to stdout, so the operator sees the
+  diff
 
-The runner does not parse Ansible's output beyond reading the exit code.
+## Recap Parsing
+
+After the run the runner reads the `PLAY RECAP` block and takes `changed=N`
+from the host line:
+
+```
+PLAY RECAP *********************************************************
+web-01.example.com : ok=12 changed=1 unreachable=0 failed=0 skipped=2 ...
+```
+
+The inventory holds exactly one host, so there is one host line. `changed_count`
+is recorded for successful **and** failed runs (a failed run may have changed
+things before failing).
+
+Failure is still decided by the exit code alone; `failed=N` is not recorded
+(Ansible exits non-zero whenever it is above zero).
+
+If no recap line is found (for example the tree's `ansible.cfg` selects a
+stdout callback that prints none, such as `json`), `changed_count` is
+**unknown**: omitted from state, and a warning is logged. The runner does not
+override the tree's callback (it injects no environment variables).
+
+A `reconcile` run with `changed_count > 0` is **drift**: the host had diverged
+from `last_sha` and the run corrected it. The daemon logs it at `warn` level.
 
 ## Exit Code Interpretation
 
 | Exit code | Meaning | Anchor action |
 |---|---|---|
-| `0` | Success | Record `success`, update sha |
+| `0` | Success | Record `success`; promote and update `last_sha` on a `sha_change` run |
 | `1` | Error | Record `failed`, keep previous sha |
 | `2` | Error (unreachable hosts) | Record `failed`, keep previous sha |
 | `4` | Error (task failed) | Record `failed`, keep previous sha |

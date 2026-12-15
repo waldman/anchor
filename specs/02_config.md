@@ -13,6 +13,7 @@ File permissions: `0600`, owned by the user the daemon runs as.
 node          = "home/production/acme_webserver"   # required — node path in S3 tree
 poll_interval = "5m"                               # required — duration: 30s, 5m, 1h
 working_dir   = "/var/lib/anchor"                  # optional — default: /var/lib/anchor
+reconcile     = true                               # optional — default: true (see 03_daemon_loop.md)
 
 [s3]
 # Bucket name. May encode a key prefix by including a '/':
@@ -54,6 +55,7 @@ format = "json"    # optional — json / text. Default: json
 | `node` | string | yes | — | Path within `nodes/` in the S3 tree |
 | `poll_interval` | duration | yes | — | How often to poll `current`. Parsed as Go duration string. |
 | `working_dir` | string | no | `/var/lib/anchor` | Where sha trees are downloaded |
+| `reconcile` | bool | no | `true` | Re-apply the last successful sha on every tick when no new sha applies (drift correction). `false` = apply only on sha change. See 03_daemon_loop.md. |
 
 ### `[s3]`
 
@@ -111,6 +113,8 @@ On startup, the daemon validates:
 - `state.dynamodb_table` is non-empty
 
 Fatal error on any missing required field. No silent defaults for required fields.
+
+`[daemon].reconcile` absent means `true`; only an explicit `false` disables it.
 
 `[secrets].prefix` is optional and has no validation — an empty value simply
 disables extra-var injection for the prefix.
