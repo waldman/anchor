@@ -11,6 +11,7 @@ import (
 
 	"github.com/waldman/anchor/config"
 	"github.com/waldman/anchor/daemon"
+	"github.com/waldman/anchor/netinfo"
 	"github.com/waldman/anchor/runner"
 	anchors3 "github.com/waldman/anchor/s3"
 	"github.com/waldman/anchor/state"
@@ -58,7 +59,7 @@ func main() {
 	store := state.NewCompositeStore(awscfg, cfg, cfg.Daemon.WorkingDir)
 	r := runner.New(cfg.Ansible.PlaybookBin, cfg.Secrets.Prefix)
 
-	d, err := daemon.New(cfg, s3client, r, store)
+	d, err := daemon.New(cfg, s3client, r, store, netinfo.NewInspector())
 	if err != nil {
 		slog.Error("failed to create daemon", "error", err)
 		os.Exit(1)

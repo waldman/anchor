@@ -223,6 +223,7 @@ trigger                sha_change / reconcile (absent on skipped)
 changed_count          changed=N from the Ansible recap (absent if unknown)
 daemon_version         0.1.0
 error                  (empty unless failed)
+networking             host IPv4 per interface (see below)
 ttl                    (auto-purged after ttl_days)
 ```
 
@@ -231,8 +232,9 @@ Create the table before first use:
 ```bash
 aws dynamodb create-table \
   --table-name fleet-state \
-  --attribute-definitions AttributeName=hostname,AttributeType=S \
+  --attribute-definitions AttributeName=hostname,AttributeType=S AttributeName=node,AttributeType=S \
   --key-schema AttributeName=hostname,KeyType=HASH \
+  --global-secondary-indexes 'IndexName=node-index,KeySchema=[{AttributeName=node,KeyType=HASH},{AttributeName=hostname,KeyType=RANGE}],Projection={ProjectionType=ALL}' \
   --billing-mode PAY_PER_REQUEST \
   --region us-east-1
 ```
@@ -241,6 +243,29 @@ Enable TTL on the `ttl` attribute in the AWS console or via CLI.
 
 Drift is a reconcile run that had to change something:
 `trigger = reconcile AND changed_count > 0`.
+
+### Networking and cluster membership
+
+Every record carries the host's IPv4 networking, so clustered roles (ZooKeeper,
+Kafka, HBase, Ceph) can find the other members of their node:
+
+```
+networking:
+  ip:      {default: 10.0.1.15,   eth0: 10.0.1.15,   eth1: 192.168.50.15}
+  prefix:  {default: 24,          eth0: 24,          eth1: 24}
+  network: {default: 10.0.1.0/24, eth0: 10.0.1.0/24, eth1: 192.168.50.0/24}
+```
+
+One entry per interface that is up and not loopback (its first IPv4 address,
+link-local skipped), plus `default` for the interface of the IPv4 default route.
+Collected fresh on every write; a collection error drops the field, never the
+run. IPv6, gateway and DNS settings are not published.
+
+The members of a node are the hosts whose record has that `node`, read through
+the `node-index` index (see the create-table command above). Records are
+refreshed every poll with reconcile on, so `apply_time` is a heartbeat; members
+must run with `reconcile = true`. See
+[`specs/10_networking.md`](specs/10_networking.md).
 
 ---
 
