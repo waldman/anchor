@@ -2,13 +2,25 @@ package runner
 
 import (
 	"context"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/waldman/anchor/config"
 )
+
+func newTestRunner(playbookBin, secretPrefix string) Runner {
+	return New(&config.Config{
+		Ansible: config.AnsibleConfig{PlaybookBin: playbookBin},
+		Secrets: config.SecretsConfig{Prefix: secretPrefix},
+		State:   config.StateConfig{DynamoDBTable: "fleet-state"},
+		AWS:     config.AWSConfig{Region: "us-east-1"},
+	})
+}
 
 func mustLookPath(t *testing.T, name string) string {
 	t.Helper()
@@ -36,7 +48,7 @@ func argsRecorder(t *testing.T) (string, string) {
 
 func TestAnsibleRunner_Success(t *testing.T) {
 	dir := t.TempDir()
-	r := New(mustLookPath(t, "true"), "")
+	r := newTestRunner(mustLookPath(t, "true"), "")
 	res, err := r.Apply(context.Background(), dir, "home/production/web", "web-01.example.com")
 	if err != nil {
 		t.Fatalf("expected success, got error: %v", err)
@@ -48,7 +60,7 @@ func TestAnsibleRunner_Success(t *testing.T) {
 
 func TestAnsibleRunner_Failure(t *testing.T) {
 	dir := t.TempDir()
-	r := New(mustLookPath(t, "false"), "")
+	r := newTestRunner(mustLookPath(t, "false"), "")
 	_, err := r.Apply(context.Background(), dir, "home/production/web", "web-01.example.com")
 	if err == nil {
 		t.Fatal("expected error from false, got nil")
@@ -67,7 +79,7 @@ func TestAnsibleRunner_WorkingDir(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	r := New(script, "")
+	r := newTestRunner(script, "")
 	_, err := r.Apply(context.Background(), treeDir, "home/prod/web", "host-01")
 	if err != nil {
 		t.Fatalf("expected cwd to be treeDir, got error: %v", err)
@@ -75,7 +87,7 @@ func TestAnsibleRunner_WorkingDir(t *testing.T) {
 }
 
 func TestAnsibleRunner_NotFound(t *testing.T) {
-	r := New("/does/not/exist/ansible-playbook", "")
+	r := newTestRunner("/does/not/exist/ansible-playbook", "")
 	_, err := r.Apply(context.Background(), t.TempDir(), "home/prod/web", "host-01")
 	if err == nil {
 		t.Fatal("expected error for missing binary, got nil")
@@ -84,7 +96,7 @@ func TestAnsibleRunner_NotFound(t *testing.T) {
 
 func TestAnsibleRunner_InjectsAnchorNode(t *testing.T) {
 	script, argsFile := argsRecorder(t)
-	r := New(script, "")
+	r := newTestRunner(script, "")
 	if _, err := r.Apply(context.Background(), t.TempDir(), "home/production/web", "host-01"); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
@@ -101,9 +113,39 @@ func TestAnsibleRunner_InjectsAnchorNode(t *testing.T) {
 	}
 }
 
+func TestAnsibleRunner_InjectsStateTableAndRegion(t *testing.T) {
+	runs := map[string]func(Runner, string) error{
+		"apply": func(r Runner, dir string) error {
+			_, err := r.Apply(context.Background(), dir, "home/production/web", "host-01")
+			return err
+		},
+		"dry": func(r Runner, dir string) error {
+			_, err := r.Check(context.Background(), dir, "home/production/web", "host-01", io.Discard)
+			return err
+		},
+	}
+	for name, run := range runs {
+		t.Run(name, func(t *testing.T) {
+			script, argsFile := argsRecorder(t)
+			if err := run(newTestRunner(script, ""), t.TempDir()); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			data, err := os.ReadFile(argsFile)
+			if err != nil {
+				t.Fatalf("read args: %v", err)
+			}
+			for _, want := range []string{"anchor_state_table=fleet-state\n", "anchor_aws_region=us-east-1\n"} {
+				if !strings.Contains(string(data), want) {
+					t.Errorf("expected %q, got:\n%s", want, data)
+				}
+			}
+		})
+	}
+}
+
 func TestAnsibleRunner_InjectsSecretPrefixWhenSet(t *testing.T) {
 	script, argsFile := argsRecorder(t)
-	r := New(script, "anchor")
+	r := newTestRunner(script, "anchor")
 	if _, err := r.Apply(context.Background(), t.TempDir(), "home/production/web", "host-01"); err != nil {
 		t.Fatalf("apply: %v", err)
 	}
@@ -180,7 +222,7 @@ func outputScript(t *testing.T, output string, code int) (string, string) {
 
 func TestAnsibleRunner_ApplyReportsChangedCount(t *testing.T) {
 	script, argsFile := outputScript(t, recapChanged, 0)
-	res, err := New(script, "").Apply(context.Background(), t.TempDir(), "home/production/web", "host-01")
+	res, err := newTestRunner(script, "").Apply(context.Background(), t.TempDir(), "home/production/web", "host-01")
 	if err != nil {
 		t.Fatalf("apply: %v", err)
 	}
@@ -195,7 +237,7 @@ func TestAnsibleRunner_ApplyReportsChangedCount(t *testing.T) {
 
 func TestAnsibleRunner_FailedRunStillReportsChangedCount(t *testing.T) {
 	script, _ := outputScript(t, recapChanged, 2)
-	res, err := New(script, "").Apply(context.Background(), t.TempDir(), "home/production/web", "host-01")
+	res, err := newTestRunner(script, "").Apply(context.Background(), t.TempDir(), "home/production/web", "host-01")
 	if err == nil {
 		t.Fatal("expected error for exit 2")
 	}
@@ -207,7 +249,7 @@ func TestAnsibleRunner_FailedRunStillReportsChangedCount(t *testing.T) {
 func TestAnsibleRunner_CheckPassesCheckDiffAndStreams(t *testing.T) {
 	script, argsFile := outputScript(t, recapClean, 0)
 	var out strings.Builder
-	res, err := New(script, "").Check(context.Background(), t.TempDir(), "home/production/web", "host-01", &out)
+	res, err := newTestRunner(script, "").Check(context.Background(), t.TempDir(), "home/production/web", "host-01", &out)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
