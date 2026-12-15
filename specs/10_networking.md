@@ -15,7 +15,9 @@ The work is split in two:
 | **Read** | a separate Ansible collection | a lookup plugin that returns the members of a node, for use in roles |
 
 This spec defines the publish side and the **contract** the read side relies on:
-the record fields, the index, the heartbeat. The collection has its own spec.
+the record fields, the index, how long a record lasts. The collection
+([ansible-collection-anchor](https://github.com/waldman/ansible-collection-anchor))
+has its own spec.
 
 ## Membership
 
@@ -84,17 +86,15 @@ If collection fails, the daemon logs a warning and writes the record without
 
 A host with no published interface (only loopback) writes no `networking`.
 
-## Heartbeat
+## How Long a Host Is a Member
 
-`apply_time` is rewritten on every record write. With `[daemon].reconcile =
-true` every tick writes a record, so `apply_time` is a heartbeat: a host whose
-record is older than a few poll intervals is gone or stuck.
+**As long as its record is in the table.** Neither side judges whether a host is
+alive. A record leaves the table when its TTL passes (`state.ttl_days` after the
+last write) or when someone deletes it.
 
-The read side decides freshness; it must treat a stale record as **not a
-member**. Records also expire through the existing TTL (`state.ttl_days`).
-
-**Membership requires `reconcile = true` on the members.** With reconcile off,
-a host writes only when the sha changes, so its record ages and it drops out.
+Keep `reconcile = true` on the members: every tick then renews the TTL. With
+reconcile off, a host writes only when the sha changes, so a healthy host that
+sees no change for `ttl_days` drops out of the table.
 
 ## Index
 
