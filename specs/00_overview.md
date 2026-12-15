@@ -59,6 +59,11 @@ The apply loop converges; one skipped poll is harmless.
 only when it changes: every tick re-applies the last successful tree (default on;
 `[daemon].reconcile = false` turns it off). Idempotency makes this safe.
 
+**Publish networking, query by node.** Every state record carries the host's
+IPv4 addresses per interface. Clustered roles read the members of a node through
+an index on the state table, via a separate Ansible collection
+(`10_networking.md`). Reads cost the size of the cluster, never of the fleet.
+
 **Canary via hostname list.** Per-node `canary.txt` — one hostname per line.
 Absent = everyone gets it. Present = listed hosts only. Empty = no one gets it.
 
