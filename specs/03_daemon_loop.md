@@ -128,9 +128,22 @@ and no reconcile ran.
 
 On `SIGTERM` or `SIGINT`:
 - If idle: exit immediately
-- If a run is in progress: let it finish, then exit
+- If a run is in progress: let it finish, write its state, then exit
 
 No in-flight run is killed. Ansible mid-run is not safe to interrupt.
+
+Two things make this hold:
+
+- **The run and its state write ignore the shutdown signal.** They use a
+  context detached from it. Only the wait between ticks, S3 polling and
+  downloads are cancelled; none of those change the host.
+- **The systemd unit signals the daemon only.** `KillMode=mixed` sends the stop
+  `SIGTERM` to the daemon process alone, not to `ansible-playbook` in the same
+  cgroup. `TimeoutStopSec=30min` bounds the wait: a run still going after
+  30 minutes is killed with the rest of the cgroup.
+
+A Ctrl-C on an interactive one-shot run reaches `ansible-playbook` directly
+(same terminal process group); that is the operator's explicit choice.
 
 ## Error Handling
 
