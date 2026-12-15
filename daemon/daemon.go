@@ -171,6 +171,7 @@ func (d *Daemon) canaryAdmits(ctx context.Context, sha string) bool {
 // applyNew runs a freshly downloaded tree from staging and promotes it to
 // current/ only on success, so current/ always holds a known-good tree.
 func (d *Daemon) applyNew(ctx context.Context, sha, stagingDir string) error {
+	ctx = runContext(ctx)
 	res, applyErr := d.runner.Apply(ctx, stagingDir, d.cfg.Daemon.Node, d.hostname)
 	if applyErr != nil {
 		os.RemoveAll(stagingDir)
@@ -211,6 +212,7 @@ func (d *Daemon) promote(sha, stagingDir string) error {
 
 // reconcile re-applies last_sha from current/. It never changes last_sha.
 func (d *Daemon) reconcile(ctx context.Context) error {
+	ctx = runContext(ctx)
 	currentDir := filepath.Join(d.cfg.Daemon.WorkingDir, "current")
 	res, err := d.runner.Apply(ctx, currentDir, d.cfg.Daemon.Node, d.hostname)
 	if err != nil {
@@ -225,6 +227,12 @@ func (d *Daemon) reconcile(ctx context.Context) error {
 	}
 	d.writeRun(ctx, d.lastSHA, triggerReconcile, res, nil)
 	return nil
+}
+
+// runContext detaches a run and its state write from the shutdown signal:
+// an in-flight ansible-playbook is never killed (specs/03_daemon_loop.md).
+func runContext(ctx context.Context) context.Context {
+	return context.WithoutCancel(ctx)
 }
 
 // writeRun records the outcome of a run (success when runErr is nil).

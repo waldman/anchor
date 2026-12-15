@@ -797,3 +797,85 @@ func TestDry_S3Error(t *testing.T) {
 		t.Error("no check expected when current is unreadable")
 	}
 }
+
+// ── shutdown (specs/03_daemon_loop.md § Shutdown) ────────────────────────────
+
+// signalDuringRunRunner simulates SIGTERM arriving mid-run: it cancels the
+// daemon's context while "ansible" is running and records whether the run's
+// own context was cancelled with it.
+type signalDuringRunRunner struct {
+	cancel    context.CancelFunc
+	runCtxErr error
+	calls     int
+}
+
+func (s *signalDuringRunRunner) Apply(ctx context.Context, _, _, _ string) (runner.Result, error) {
+	s.calls++
+	s.cancel() // shutdown signal arrives
+	time.Sleep(5 * time.Millisecond)
+	s.runCtxErr = ctx.Err()
+	if s.runCtxErr != nil {
+		return runner.Result{}, s.runCtxErr // a real CommandContext child would be killed here
+	}
+	return runner.Result{ChangedCount: intPtr(0)}, nil
+}
+
+func (s *signalDuringRunRunner) Check(context.Context, string, string, string, io.Writer) (runner.Result, error) {
+	return runner.Result{}, nil
+}
+
+type ctxStore struct {
+	writeCtxErrs []error
+	records      []state.Record
+}
+
+func (c *ctxStore) Write(ctx context.Context, r state.Record) error {
+	c.writeCtxErrs = append(c.writeCtxErrs, ctx.Err())
+	c.records = append(c.records, r)
+	return nil
+}
+
+func TestShutdown_InFlightRunFinishesAndIsRecorded(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup func(d *Daemon) // prepare a sha_change or a reconcile tick
+	}{
+		{"sha_change", func(d *Daemon) {}},
+		{"reconcile", func(d *Daemon) {
+			// apply once with a plain runner so the next tick reconciles
+			r := d.runner
+			d.runner = &mockRunner{}
+			d.runOnce(context.Background())
+			d.runner = r
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			r := &signalDuringRunRunner{cancel: cancel}
+			store := &ctxStore{}
+			cfg := &config.Config{Daemon: config.DaemonConfig{
+				Node: testNode, PollInterval: time.Minute, WorkingDir: t.TempDir(), Reconcile: true,
+			}}
+			d, err := New(cfg, s3WithTree(testSHA, testNode, nil), r, store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.setup(d)
+			store.records, store.writeCtxErrs = nil, nil
+
+			if err := d.runOnce(ctx); err != nil {
+				t.Errorf("runOnce: %v", err)
+			}
+			if r.runCtxErr != nil {
+				t.Errorf("run context was cancelled by the shutdown signal: %v", r.runCtxErr)
+			}
+			if len(store.records) != 1 || store.records[0].Status != "success" {
+				t.Fatalf("records = %+v, want one success", store.records)
+			}
+			if store.writeCtxErrs[0] != nil {
+				t.Errorf("state write got a cancelled context: %v", store.writeCtxErrs[0])
+			}
+		})
+	}
+}
