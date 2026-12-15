@@ -1,17 +1,34 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
 	"time"
 )
 
 // Runner executes ansible-playbook on the local machine.
 type Runner interface {
-	Apply(ctx context.Context, treeDir, node, hostname string) (time.Duration, error)
+	// Apply runs ansible-playbook for node within treeDir. The error is
+	// non-nil on a non-zero exit code; Result is filled either way.
+	Apply(ctx context.Context, treeDir, node, hostname string) (Result, error)
+
+	// Check runs the same invocation with --check --diff, also streaming
+	// Ansible's output to out. Used by --dry (specs/09_dry_run.md).
+	Check(ctx context.Context, treeDir, node, hostname string, out io.Writer) (Result, error)
+}
+
+// Result is what a run reports besides success or failure.
+type Result struct {
+	Duration     time.Duration
+	ChangedCount *int // nil when the recap could not be read
 }
 
 type ansibleRunner struct {
@@ -29,7 +46,17 @@ func New(playbookBin, secretPrefix string) Runner {
 	}
 }
 
-func (r *ansibleRunner) Apply(ctx context.Context, treeDir, node, hostname string) (time.Duration, error) {
+func (r *ansibleRunner) Apply(ctx context.Context, treeDir, node, _ string) (Result, error) {
+	return r.run(ctx, treeDir, node, nil, nil)
+}
+
+func (r *ansibleRunner) Check(ctx context.Context, treeDir, node, _ string, out io.Writer) (Result, error) {
+	return r.run(ctx, treeDir, node, []string{"--check", "--diff"}, out)
+}
+
+// run executes ansible-playbook with extraArgs; when stream is non-nil the
+// output is copied to it as well as captured.
+func (r *ansibleRunner) run(ctx context.Context, treeDir, node string, extraArgs []string, stream io.Writer) (Result, error) {
 	playbook := filepath.Join("nodes", filepath.FromSlash(node)+".yml")
 
 	args := []string{
@@ -40,28 +67,73 @@ func (r *ansibleRunner) Apply(ctx context.Context, treeDir, node, hostname strin
 	if r.secretPrefix != "" {
 		args = append(args, "-e", "anchor_secret_prefix="+r.secretPrefix)
 	}
+	args = append(args, extraArgs...)
 	args = append(args, playbook)
 
 	cmd := exec.CommandContext(ctx, r.playbookBin, args...)
 	cmd.Dir = treeDir
 
+	var captured bytes.Buffer
+	var w io.Writer = &captured
+	if stream != nil {
+		w = io.MultiWriter(&captured, stream)
+	}
+	cmd.Stdout = w
+	cmd.Stderr = w
+
 	start := time.Now()
-	out, err := cmd.CombinedOutput()
-	duration := time.Since(start)
+	err := cmd.Run()
+	res := Result{Duration: time.Since(start), ChangedCount: parseRecap(captured.String())}
+
+	if res.ChangedCount == nil {
+		slog.Warn("no PLAY RECAP found in ansible-playbook output; changed_count unknown", "node", node)
+	}
 
 	if err != nil {
 		slog.Error("ansible-playbook failed",
 			"node", node,
-			"duration_s", int(duration.Seconds()),
-			"output", string(out),
+			"duration_s", int(res.Duration.Seconds()),
+			"output", captured.String(),
 			"error", err,
 		)
-		return duration, fmt.Errorf("ansible-playbook: %w", err)
+		return res, fmt.Errorf("ansible-playbook: %w", err)
 	}
 
 	slog.Info("ansible-playbook succeeded",
 		"node", node,
-		"duration_s", int(duration.Seconds()),
+		"duration_s", int(res.Duration.Seconds()),
+		"changed_count", changedForLog(res.ChangedCount),
 	)
-	return duration, nil
+	return res, nil
+}
+
+var recapHostLine = regexp.MustCompile(`(?m)^\S.*?:\s+ok=\d+\s+changed=(\d+)`)
+
+// parseRecap returns the changed=N count from the PLAY RECAP block, summed
+// over host lines (the inventory holds one host), or nil if there is no recap.
+func parseRecap(output string) *int {
+	idx := strings.LastIndex(output, "PLAY RECAP")
+	if idx < 0 {
+		return nil
+	}
+	matches := recapHostLine.FindAllStringSubmatch(output[idx:], -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	total := 0
+	for _, m := range matches {
+		n, err := strconv.Atoi(m[1])
+		if err != nil {
+			return nil
+		}
+		total += n
+	}
+	return &total
+}
+
+func changedForLog(n *int) any {
+	if n == nil {
+		return "unknown"
+	}
+	return *n
 }

@@ -26,6 +26,7 @@ type DaemonConfig struct {
 	Node         string        `toml:"node"`
 	PollInterval time.Duration `toml:"poll_interval"`
 	WorkingDir   string        `toml:"working_dir"`
+	Reconcile    bool          `toml:"reconcile"` // default true when absent; see specs/03_daemon_loop.md
 }
 
 type S3Config struct {
@@ -61,8 +62,13 @@ type LogConfig struct {
 
 func Load(path string) (*Config, error) {
 	var cfg Config
-	if _, err := toml.DecodeFile(path, &cfg); err != nil {
+	md, err := toml.DecodeFile(path, &cfg)
+	if err != nil {
 		return nil, fmt.Errorf("decode config: %w", err)
+	}
+	// A bool cannot tell "absent" from "false"; only an explicit false disables reconcile.
+	if !md.IsDefined("daemon", "reconcile") {
+		cfg.Daemon.Reconcile = true
 	}
 	applyDefaults(&cfg)
 	if err := validate(&cfg); err != nil {

@@ -5,6 +5,9 @@ node          = "home/production/web_server"
 poll_interval = "5m"
 # Where sha trees are downloaded. Default: /var/lib/anchor
 # working_dir = "/var/lib/anchor"
+# Re-apply the last successfully applied tree on every poll (drift correction).
+# Default: true. false = apply only when the sha changes.
+# reconcile = true
 
 [s3]
 # S3 bucket name. Optionally encode a key prefix after the first '/':

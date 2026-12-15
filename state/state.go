@@ -31,6 +31,8 @@ type Record struct {
 	DurationS     int
 	DaemonVersion string
 	Error         string
+	Trigger       string // "sha_change" / "reconcile"; empty for "skipped"
+	ChangedCount  *int   // nil for "skipped" or when the recap could not be read
 }
 
 // compositeStore writes to both local file and DynamoDB, treating both as best-effort.
@@ -74,6 +76,8 @@ type jsonRecord struct {
 	DurationS     int    `json:"duration_s"`
 	DaemonVersion string `json:"daemon_version"`
 	Error         string `json:"error"`
+	Trigger       string `json:"trigger,omitempty"`
+	ChangedCount  *int   `json:"changed_count,omitempty"`
 }
 
 func (s *localStore) Write(_ context.Context, r Record) error {
@@ -86,6 +90,8 @@ func (s *localStore) Write(_ context.Context, r Record) error {
 		DurationS:     r.DurationS,
 		DaemonVersion: r.DaemonVersion,
 		Error:         r.Error,
+		Trigger:       r.Trigger,
+		ChangedCount:  r.ChangedCount,
 	}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal state: %w", err)
@@ -112,23 +118,36 @@ func newDynamoStore(awscfg aws.Config, cfg *config.Config) Store {
 }
 
 func (s *dynamoStore) Write(ctx context.Context, r Record) error {
-	ttl := r.ApplyTime.Add(time.Duration(s.ttlDays) * 24 * time.Hour).Unix()
 	_, err := s.client.PutItem(ctx, &dynamodb.PutItemInput{
 		TableName: aws.String(s.table),
-		Item: map[string]types.AttributeValue{
-			"hostname":       &types.AttributeValueMemberS{Value: r.Hostname},
-			"node":           &types.AttributeValueMemberS{Value: r.Node},
-			"sha":            &types.AttributeValueMemberS{Value: r.SHA},
-			"status":         &types.AttributeValueMemberS{Value: r.Status},
-			"apply_time":     &types.AttributeValueMemberS{Value: r.ApplyTime.UTC().Format(time.RFC3339)},
-			"duration_s":     &types.AttributeValueMemberN{Value: fmt.Sprintf("%d", r.DurationS)},
-			"daemon_version": &types.AttributeValueMemberS{Value: r.DaemonVersion},
-			"error":          &types.AttributeValueMemberS{Value: r.Error},
-			"ttl":            &types.AttributeValueMemberN{Value: fmt.Sprintf("%d", ttl)},
-		},
+		Item:      dynamoItem(r, s.ttlDays),
 	})
 	if err != nil {
 		return fmt.Errorf("dynamodb put item: %w", err)
 	}
 	return nil
+}
+
+// dynamoItem builds the DynamoDB item for r. trigger and changed_count are
+// written only when set (see specs/06_state.md).
+func dynamoItem(r Record, ttlDays int) map[string]types.AttributeValue {
+	ttl := r.ApplyTime.Add(time.Duration(ttlDays) * 24 * time.Hour).Unix()
+	item := map[string]types.AttributeValue{
+		"hostname":       &types.AttributeValueMemberS{Value: r.Hostname},
+		"node":           &types.AttributeValueMemberS{Value: r.Node},
+		"sha":            &types.AttributeValueMemberS{Value: r.SHA},
+		"status":         &types.AttributeValueMemberS{Value: r.Status},
+		"apply_time":     &types.AttributeValueMemberS{Value: r.ApplyTime.UTC().Format(time.RFC3339)},
+		"duration_s":     &types.AttributeValueMemberN{Value: fmt.Sprintf("%d", r.DurationS)},
+		"daemon_version": &types.AttributeValueMemberS{Value: r.DaemonVersion},
+		"error":          &types.AttributeValueMemberS{Value: r.Error},
+		"ttl":            &types.AttributeValueMemberN{Value: fmt.Sprintf("%d", ttl)},
+	}
+	if r.Trigger != "" {
+		item["trigger"] = &types.AttributeValueMemberS{Value: r.Trigger}
+	}
+	if r.ChangedCount != nil {
+		item["changed_count"] = &types.AttributeValueMemberN{Value: fmt.Sprintf("%d", *r.ChangedCount)}
+	}
+	return item
 }
