@@ -20,7 +20,7 @@ credentials via the ambient credential chain — is what makes this work.
 
 ## Daemon Contribution
 
-Two extra-vars are passed to every `ansible-playbook` invocation:
+Of the extra-vars the runner passes (spec 05), two serve secrets:
 
 | Var | When | Source |
 |---|---|---|

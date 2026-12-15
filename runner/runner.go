@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/waldman/anchor/config"
 )
 
 // Runner executes ansible-playbook on the local machine.
@@ -34,15 +36,18 @@ type Result struct {
 type ansibleRunner struct {
 	playbookBin  string
 	secretPrefix string
+	stateTable   string
+	awsRegion    string
 }
 
-// New builds a Runner. secretPrefix is passed to ansible-playbook as the
-// anchor_secret_prefix extra-var when non-empty. See specs/05_runner.md and
-// specs/08_secrets.md.
-func New(playbookBin, secretPrefix string) Runner {
+// New builds a Runner. The extra-vars it passes to ansible-playbook come from
+// cfg; see specs/05_runner.md.
+func New(cfg *config.Config) Runner {
 	return &ansibleRunner{
-		playbookBin:  playbookBin,
-		secretPrefix: secretPrefix,
+		playbookBin:  cfg.Ansible.PlaybookBin,
+		secretPrefix: cfg.Secrets.Prefix,
+		stateTable:   cfg.State.DynamoDBTable,
+		awsRegion:    cfg.AWS.Region,
 	}
 }
 
@@ -63,6 +68,8 @@ func (r *ansibleRunner) run(ctx context.Context, treeDir, node string, extraArgs
 		"-i", "inventory",
 		"-e", "ansible_connection=local",
 		"-e", "anchor_node=" + node,
+		"-e", "anchor_state_table=" + r.stateTable,
+		"-e", "anchor_aws_region=" + r.awsRegion,
 	}
 	if r.secretPrefix != "" {
 		args = append(args, "-e", "anchor_secret_prefix="+r.secretPrefix)
