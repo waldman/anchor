@@ -30,26 +30,34 @@ const (
 )
 
 type Daemon struct {
-	cfg      *config.Config
-	s3       s3.Client
-	runner   runner.Runner
-	store    state.Store
-	hostname string
-	lastSHA  string // sha of the last successful run; the tree in current/
+	cfg       *config.Config
+	s3        s3.Client
+	runner    runner.Runner
+	store     state.Store
+	inspector NetworkInspector
+	hostname  string
+	lastSHA   string // sha of the last successful run; the tree in current/
 }
 
-func New(cfg *config.Config, s3c s3.Client, r runner.Runner, store state.Store) (*Daemon, error) {
+// NetworkInspector collects the host networking published in every record
+// (specs/10_networking.md).
+type NetworkInspector interface {
+	Inspect() (*state.Networking, error)
+}
+
+func New(cfg *config.Config, s3c s3.Client, r runner.Runner, store state.Store, inspector NetworkInspector) (*Daemon, error) {
 	hostname, err := os.Hostname()
 	if err != nil {
 		return nil, fmt.Errorf("get hostname: %w", err)
 	}
 	return &Daemon{
-		cfg:      cfg,
-		s3:       s3c,
-		runner:   r,
-		store:    store,
-		hostname: hostname,
-		lastSHA:  readLastSHA(cfg.Daemon.WorkingDir),
+		cfg:       cfg,
+		s3:        s3c,
+		runner:    r,
+		store:     store,
+		inspector: inspector,
+		hostname:  hostname,
+		lastSHA:   readLastSHA(cfg.Daemon.WorkingDir),
 	}, nil
 }
 
@@ -357,6 +365,11 @@ func (d *Daemon) downloadTree(ctx context.Context, sha, dir string) error {
 }
 
 func (d *Daemon) writeState(ctx context.Context, r state.Record) {
+	n, err := d.inspector.Inspect()
+	if err != nil {
+		slog.Warn("cannot collect networking; record written without it", "error", err)
+	}
+	r.Networking = n
 	if err := d.store.Write(ctx, r); err != nil {
 		slog.Error("state write failed", "error", err)
 	}

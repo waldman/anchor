@@ -95,6 +95,23 @@ func (m *mockStore) Write(_ context.Context, r state.Record) error {
 	return nil
 }
 
+type mockInspector struct {
+	n     *state.Networking
+	err   error
+	calls int
+}
+
+func (m *mockInspector) Inspect() (*state.Networking, error) {
+	m.calls++
+	return m.n, m.err
+}
+
+var testNetworking = &state.Networking{
+	IP:      map[string]string{"default": "10.0.1.15", "eth0": "10.0.1.15"},
+	Prefix:  map[string]int{"default": 24, "eth0": 24},
+	Network: map[string]string{"default": "10.0.1.0/24", "eth0": "10.0.1.0/24"},
+}
+
 // ── helpers ──────────────────────────────────────────────────────────────────
 
 const testNode = "home/production/web"
@@ -117,7 +134,7 @@ func newDaemon(t *testing.T, s3c *mockS3, r runner.Runner, store *mockStore, wor
 		},
 		Ansible: config.AnsibleConfig{PlaybookBin: "ansible-playbook"},
 	}
-	d, err := New(cfg, s3c, r, store)
+	d, err := New(cfg, s3c, r, store, &mockInspector{n: testNetworking})
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -857,7 +874,7 @@ func TestShutdown_InFlightRunFinishesAndIsRecorded(t *testing.T) {
 			cfg := &config.Config{Daemon: config.DaemonConfig{
 				Node: testNode, PollInterval: time.Minute, WorkingDir: t.TempDir(), Reconcile: true,
 			}}
-			d, err := New(cfg, s3WithTree(testSHA, testNode, nil), r, store)
+			d, err := New(cfg, s3WithTree(testSHA, testNode, nil), r, store, &mockInspector{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -877,5 +894,73 @@ func TestShutdown_InFlightRunFinishesAndIsRecorded(t *testing.T) {
 				t.Errorf("state write got a cancelled context: %v", store.writeCtxErrs[0])
 			}
 		})
+	}
+}
+
+// ── networking (spec 10) ──────────────────────────────────────────────────────
+
+func TestNetworking_OnEveryRecord(t *testing.T) {
+	canaryKey := fmt.Sprintf("commits/%s/canary/%s.txt", testSHA, testNode)
+	cases := map[string]struct {
+		s3c    *mockS3
+		runner *mockRunner
+		status string
+	}{
+		"success": {s3WithTree(testSHA, testNode, nil), &mockRunner{}, "success"},
+		"failed":  {s3WithTree(testSHA, testNode, nil), &mockRunner{err: fmt.Errorf("boom")}, "failed"},
+		"skipped": {s3WithTree(testSHA, testNode, map[string][]byte{canaryKey: []byte("")}), &mockRunner{}, "skipped"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			store := &mockStore{}
+			d := newTestDaemon(t, tc.s3c, tc.runner, store)
+			insp := &mockInspector{n: testNetworking}
+			d.inspector = insp
+
+			d.runOnce(context.Background())
+
+			if len(store.records) != 1 || store.records[0].Status != tc.status {
+				t.Fatalf("records = %+v, want one %s", store.records, tc.status)
+			}
+			if store.records[0].Networking != testNetworking {
+				t.Errorf("networking = %+v, want the inspector's value", store.records[0].Networking)
+			}
+			if insp.calls != 1 {
+				t.Errorf("inspector called %d times, want 1 (fresh per write)", insp.calls)
+			}
+		})
+	}
+}
+
+func TestNetworking_CollectedFreshOnEachWrite(t *testing.T) {
+	store := &mockStore{}
+	d := newDaemon(t, s3WithTree(testSHA, testNode, nil), &mockRunner{}, store, t.TempDir(), true)
+	insp := &mockInspector{n: testNetworking}
+	d.inspector = insp
+
+	d.runOnce(context.Background()) // sha_change
+	d.runOnce(context.Background()) // reconcile
+
+	if len(store.records) != 2 || insp.calls != 2 {
+		t.Errorf("records = %d, inspector calls = %d; want 2 and 2", len(store.records), insp.calls)
+	}
+}
+
+func TestNetworking_InspectError_RecordWrittenWithout(t *testing.T) {
+	store := &mockStore{}
+	d := newTestDaemon(t, s3WithTree(testSHA, testNode, nil), &mockRunner{}, store)
+	d.inspector = &mockInspector{err: fmt.Errorf("netlink exploded")}
+
+	if err := d.runOnce(context.Background()); err != nil {
+		t.Fatalf("runOnce = %v; a collection error must not fail the run", err)
+	}
+	if len(store.records) != 1 || store.records[0].Status != "success" {
+		t.Fatalf("records = %+v, want one success", store.records)
+	}
+	if store.records[0].Networking != nil {
+		t.Errorf("networking = %+v, want nil after a collection error", store.records[0].Networking)
+	}
+	if d.lastSHA != testSHA {
+		t.Errorf("lastSHA = %q; the run must still promote", d.lastSHA)
 	}
 }

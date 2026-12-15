@@ -5,8 +5,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb/types"
 )
 
 func TestLocalStore_Write(t *testing.T) {
@@ -160,5 +164,76 @@ func TestDynamoItem_TriggerAndChangedCount(t *testing.T) {
 	}
 	if _, ok := skipped["changed_count"]; ok {
 		t.Error("changed_count should be absent when unknown")
+	}
+}
+
+func testNetworking() *Networking {
+	return &Networking{
+		IP:      map[string]string{"default": "10.0.1.15", "eth0": "10.0.1.15", "eth1": "192.168.50.15"},
+		Prefix:  map[string]int{"default": 24, "eth0": 24, "eth1": 24},
+		Network: map[string]string{"default": "10.0.1.0/24", "eth0": "10.0.1.0/24", "eth1": "192.168.50.0/24"},
+	}
+}
+
+func TestLocalStore_WritesNetworking(t *testing.T) {
+	dir := t.TempDir()
+	r := Record{Hostname: "h", Status: "success", ApplyTime: time.Now().UTC(), Networking: testNetworking()}
+	if err := newLocalStore(dir).Write(context.Background(), r); err != nil {
+		t.Fatalf("Write failed: %v", err)
+	}
+	var got struct {
+		Networking *Networking `json:"networking"`
+	}
+	data, _ := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if !reflect.DeepEqual(got.Networking, testNetworking()) {
+		t.Errorf("networking = %+v, want %+v", got.Networking, testNetworking())
+	}
+	if !strings.Contains(string(data), `"prefix"`) || !strings.Contains(string(data), `"network"`) {
+		t.Errorf("state.json must use the spec field names ip/prefix/network:\n%s", data)
+	}
+}
+
+func TestLocalStore_OmitsNetworkingWhenNil(t *testing.T) {
+	dir := t.TempDir()
+	if err := newLocalStore(dir).Write(context.Background(), Record{Hostname: "h", ApplyTime: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	data, _ := os.ReadFile(filepath.Join(dir, "state.json"))
+	json.Unmarshal(data, &got)
+	if _, ok := got["networking"]; ok {
+		t.Error("networking should be omitted when nil")
+	}
+}
+
+func TestDynamoItem_Networking(t *testing.T) {
+	item := dynamoItem(Record{Hostname: "h", Status: "success", ApplyTime: time.Now().UTC(), Networking: testNetworking()}, 15)
+
+	nw, ok := item["networking"].(*types.AttributeValueMemberM)
+	if !ok {
+		t.Fatalf("networking attribute missing or not a map: %T", item["networking"])
+	}
+	ip := nw.Value["ip"].(*types.AttributeValueMemberM).Value
+	if s := ip["eth1"].(*types.AttributeValueMemberS).Value; s != "192.168.50.15" {
+		t.Errorf("networking.ip.eth1 = %q", s)
+	}
+	prefix := nw.Value["prefix"].(*types.AttributeValueMemberM).Value
+	if n, ok := prefix["default"].(*types.AttributeValueMemberN); !ok || n.Value != "24" {
+		t.Errorf("networking.prefix.default must be the number 24, got %#v", prefix["default"])
+	}
+	network := nw.Value["network"].(*types.AttributeValueMemberM).Value
+	if s := network["eth0"].(*types.AttributeValueMemberS).Value; s != "10.0.1.0/24" {
+		t.Errorf("networking.network.eth0 = %q", s)
+	}
+	if len(ip) != 3 || len(prefix) != 3 || len(network) != 3 {
+		t.Errorf("each map must have 3 keys: ip=%d prefix=%d network=%d", len(ip), len(prefix), len(network))
+	}
+
+	none := dynamoItem(Record{Hostname: "h", Status: "success", ApplyTime: time.Now().UTC()}, 15)
+	if _, ok := none["networking"]; ok {
+		t.Error("networking should be absent when nil")
 	}
 }
