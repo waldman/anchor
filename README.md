@@ -274,11 +274,13 @@ must run with `reconcile = true`. See
 Anchor does not fetch or manage secrets. Instead, it wires Ansible for
 first-class secret retrieval via `amazon.aws.aws_secret` lookups.
 
-Two extra-vars are injected into every `ansible-playbook` invocation:
+Anchor passes these extra-vars to every `ansible-playbook` run:
 
 | Var | Present when | Value |
 |---|---|---|
 | `anchor_node` | always | `[daemon].node` |
+| `anchor_state_table` | always | `[state].dynamodb_table` |
+| `anchor_aws_region` | always | `[aws].region` |
 | `anchor_secret_prefix` | `[secrets].prefix` is set | `[secrets].prefix` |
 
 The recommended convention: **one Secrets Manager secret per node**, named
