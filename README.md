@@ -302,6 +302,9 @@ The unit is deliberately unsandboxed: no `ProtectSystem`, `ProtectHome` or
 `NoNewPrivileges`. Hardening would apply to the Ansible runs Anchor spawns and
 make every apply fail (read-only filesystem). Do not add it back.
 
+`KillMode=mixed` and `TimeoutStopSec=30min` make `systemctl stop` wait for an
+in-flight Ansible run (up to 30 minutes) instead of killing it mid-run.
+
 ---
 
 ## install.sh options

@@ -10,6 +10,9 @@ Restart=on-failure
 RestartSec=30s
 StandardOutput=journal
 StandardError=journal
+# Stop signals the daemon only; it lets an in-flight ansible-playbook finish.
+KillMode=mixed
+TimeoutStopSec=30min
 
 [Install]
 WantedBy=multi-user.target
