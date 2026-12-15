@@ -57,7 +57,7 @@ func main() {
 
 	s3client := anchors3.New(awscfg, cfg)
 	store := state.NewCompositeStore(awscfg, cfg, cfg.Daemon.WorkingDir)
-	r := runner.New(cfg.Ansible.PlaybookBin, cfg.Secrets.Prefix)
+	r := runner.New(cfg)
 
 	d, err := daemon.New(cfg, s3client, r, store, netinfo.NewInspector())
 	if err != nil {

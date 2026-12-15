@@ -14,6 +14,8 @@ ansible-playbook \
   -i inventory \
   -e ansible_connection=local \
   -e anchor_node=<node> \
+  -e anchor_state_table=<table> \
+  -e anchor_aws_region=<region> \
   [-e anchor_secret_prefix=<prefix>] \
   nodes/<node>.yml
 ```
@@ -31,6 +33,8 @@ Check mode adds `--check --diff` to the same invocation; nothing else differs.
 |---|---|---|
 | `ansible_connection` | always | `local` |
 | `anchor_node` | always | `[daemon].node` from anchor.toml — the node identity |
+| `anchor_state_table` | always | `[state].dynamodb_table` — where the `anchor_hosts` lookup reads (`10_networking.md`) |
+| `anchor_aws_region` | always | `[aws].region` — the region of that table |
 | `anchor_secret_prefix` | `[secrets].prefix` is set | Verbatim from `[secrets].prefix` |
 
 `anchor_node` is exposed to Ansible so playbooks and roles can self-reference
