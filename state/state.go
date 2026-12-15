@@ -31,8 +31,18 @@ type Record struct {
 	DurationS     int
 	DaemonVersion string
 	Error         string
-	Trigger       string // "sha_change" / "reconcile"; empty for "skipped"
-	ChangedCount  *int   // nil for "skipped" or when the recap could not be read
+	Trigger       string      // "sha_change" / "reconcile"; empty for "skipped"
+	ChangedCount  *int        // nil for "skipped" or when the recap could not be read
+	Networking    *Networking // nil when collection failed or found nothing
+}
+
+// Networking is the host's published IPv4 networking (specs/10_networking.md):
+// three maps keyed by interface name, plus "default" for the interface of the
+// IPv4 default route. The three maps always have the same keys.
+type Networking struct {
+	IP      map[string]string `json:"ip"`      // "10.0.1.15"
+	Prefix  map[string]int    `json:"prefix"`  // 24
+	Network map[string]string `json:"network"` // "10.0.1.0/24"
 }
 
 // compositeStore writes to both local file and DynamoDB, treating both as best-effort.
@@ -68,16 +78,17 @@ func newLocalStore(dir string) Store {
 }
 
 type jsonRecord struct {
-	Hostname      string `json:"hostname"`
-	Node          string `json:"node"`
-	SHA           string `json:"sha"`
-	Status        string `json:"status"`
-	ApplyTime     string `json:"apply_time"`
-	DurationS     int    `json:"duration_s"`
-	DaemonVersion string `json:"daemon_version"`
-	Error         string `json:"error"`
-	Trigger       string `json:"trigger,omitempty"`
-	ChangedCount  *int   `json:"changed_count,omitempty"`
+	Hostname      string      `json:"hostname"`
+	Node          string      `json:"node"`
+	SHA           string      `json:"sha"`
+	Status        string      `json:"status"`
+	ApplyTime     string      `json:"apply_time"`
+	DurationS     int         `json:"duration_s"`
+	DaemonVersion string      `json:"daemon_version"`
+	Error         string      `json:"error"`
+	Trigger       string      `json:"trigger,omitempty"`
+	ChangedCount  *int        `json:"changed_count,omitempty"`
+	Networking    *Networking `json:"networking,omitempty"`
 }
 
 func (s *localStore) Write(_ context.Context, r Record) error {
@@ -92,6 +103,7 @@ func (s *localStore) Write(_ context.Context, r Record) error {
 		Error:         r.Error,
 		Trigger:       r.Trigger,
 		ChangedCount:  r.ChangedCount,
+		Networking:    r.Networking,
 	}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal state: %w", err)
@@ -128,8 +140,8 @@ func (s *dynamoStore) Write(ctx context.Context, r Record) error {
 	return nil
 }
 
-// dynamoItem builds the DynamoDB item for r. trigger and changed_count are
-// written only when set (see specs/06_state.md).
+// dynamoItem builds the DynamoDB item for r. trigger, changed_count and
+// networking are written only when set (see specs/06_state.md).
 func dynamoItem(r Record, ttlDays int) map[string]types.AttributeValue {
 	ttl := r.ApplyTime.Add(time.Duration(ttlDays) * 24 * time.Hour).Unix()
 	item := map[string]types.AttributeValue{
@@ -149,5 +161,28 @@ func dynamoItem(r Record, ttlDays int) map[string]types.AttributeValue {
 	if r.ChangedCount != nil {
 		item["changed_count"] = &types.AttributeValueMemberN{Value: fmt.Sprintf("%d", *r.ChangedCount)}
 	}
+	if r.Networking != nil {
+		item["networking"] = networkingItem(r.Networking)
+	}
 	return item
+}
+
+func networkingItem(n *Networking) types.AttributeValue {
+	ip := map[string]types.AttributeValue{}
+	for k, v := range n.IP {
+		ip[k] = &types.AttributeValueMemberS{Value: v}
+	}
+	prefix := map[string]types.AttributeValue{}
+	for k, v := range n.Prefix {
+		prefix[k] = &types.AttributeValueMemberN{Value: fmt.Sprintf("%d", v)}
+	}
+	network := map[string]types.AttributeValue{}
+	for k, v := range n.Network {
+		network[k] = &types.AttributeValueMemberS{Value: v}
+	}
+	return &types.AttributeValueMemberM{Value: map[string]types.AttributeValue{
+		"ip":      &types.AttributeValueMemberM{Value: ip},
+		"prefix":  &types.AttributeValueMemberM{Value: prefix},
+		"network": &types.AttributeValueMemberM{Value: network},
+	}}
 }
