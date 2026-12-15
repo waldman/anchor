@@ -26,13 +26,22 @@ Mock implementation: in-memory map for unit tests.
 ```go
 type Runner interface {
     // Apply runs ansible-playbook for the given node within treeDir.
-    // Returns the duration and any error (non-zero exit code).
-    Apply(ctx context.Context, treeDir string, node string, hostname string) (time.Duration, error)
+    // The error is non-nil on a non-zero exit code; Result is filled either way.
+    Apply(ctx context.Context, treeDir string, node string, hostname string) (Result, error)
+
+    // Check runs the same invocation with --check --diff, also streaming
+    // Ansible's output to out. Used by --dry (spec 09).
+    Check(ctx context.Context, treeDir string, node string, hostname string, out io.Writer) (Result, error)
+}
+
+type Result struct {
+    Duration     time.Duration
+    ChangedCount *int   // nil when the recap could not be read
 }
 ```
 
 Real implementation: `os/exec` subprocess.
-Mock implementation: configurable success/failure with fixed duration.
+Mock implementation: configurable success/failure, duration and changed count.
 
 ## `StateStore`
 
@@ -49,6 +58,8 @@ type StateRecord struct {
     Status        string        // "success" / "failed" / "skipped"
     ApplyTime     time.Time
     DurationS     int
+    Trigger       string        // "sha_change" / "reconcile"; empty for "skipped"
+    ChangedCount  *int          // nil for "skipped" or unknown
     DaemonVersion string
     Error         string
 }
@@ -75,6 +86,7 @@ type DaemonConfig struct {
     Node         string
     PollInterval time.Duration
     WorkingDir   string
+    Reconcile    bool            // default true when absent
 }
 
 type S3Config struct {

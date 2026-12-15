@@ -4,7 +4,10 @@
 
 Anchor is a lightweight pull-based configuration management daemon. It polls an S3
 control plane for a desired-state tree, downloads it when it changes, and applies
-it locally via `ansible-playbook`. No master server. No proprietary DSL. No lock-in.
+it locally via `ansible-playbook`. Between changes it re-applies the last good tree
+on every poll, correcting drift (`03_daemon_loop.md`); `--dry` previews a run
+without changing anything (`09_dry_run.md`). No master server. No proprietary DSL.
+No lock-in.
 
 Pull-based and masterless, Anchor scales horizontally without architectural changes —
 each machine polls S3 independently, so fleet size is not a constraint. Target
@@ -51,6 +54,10 @@ Rollback = operator flips `current` back to previous sha.
 
 **Skip, don't queue.** If an apply is running when the next poll fires, skip it.
 The apply loop converges; one skipped poll is harmless.
+
+**Reconcile, don't just deploy.** The desired state is enforced continuously, not
+only when it changes: every tick re-applies the last successful tree (default on;
+`[daemon].reconcile = false` turns it off). Idempotency makes this safe.
 
 **Canary via hostname list.** Per-node `canary.txt` — one hostname per line.
 Absent = everyone gets it. Present = listed hosts only. Empty = no one gets it.
