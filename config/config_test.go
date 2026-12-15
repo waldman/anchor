@@ -195,3 +195,24 @@ func TestLoad_NonexistentFile(t *testing.T) {
 		t.Fatal("expected error for missing file, got nil")
 	}
 }
+
+func TestLoad_ReconcileDefaultsTrue(t *testing.T) {
+	cfg, err := Load(writeTempConfig(t, validConfig))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !cfg.Daemon.Reconcile {
+		t.Error("reconcile should default to true when absent")
+	}
+}
+
+func TestLoad_ReconcileExplicitFalse(t *testing.T) {
+	content := strings.Replace(validConfig, `poll_interval = "5m"`, "poll_interval = \"5m\"\nreconcile     = false", 1)
+	cfg, err := Load(writeTempConfig(t, content))
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.Daemon.Reconcile {
+		t.Error("reconcile = false should disable reconcile")
+	}
+}
