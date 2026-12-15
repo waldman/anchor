@@ -22,7 +22,12 @@
   "trigger": "reconcile",
   "changed_count": 0,
   "daemon_version": "1.2.3",
-  "error": ""
+  "error": "",
+  "networking": {
+    "ip":      {"default": "10.0.1.15",   "eth0": "10.0.1.15"},
+    "prefix":  {"default": 24,            "eth0": 24},
+    "network": {"default": "10.0.1.0/24", "eth0": "10.0.1.0/24"}
+  }
 }
 ```
 
@@ -55,6 +60,7 @@ Table size equals fleet size, permanently.
 | `changed_count` | Number | `changed=N` from the Ansible recap. Absent on `skipped`, and when the recap could not be read |
 | `daemon_version` | String | semver |
 | `error` | String | empty unless `status=failed` |
+| `networking` | Map | `ip` / `prefix` / `network` maps keyed by interface name plus `default` (see `10_networking.md`). Absent when collection failed or nothing was found |
 | `ttl` | Number | Unix timestamp — `apply_time + ttl_days * 86400` |
 
 ### TTL
@@ -72,6 +78,9 @@ If a machine is decommissioned and stops writing, its record auto-purges after
 - **Failed:** write `status=failed`, `sha=<sha run>`, `error=<message>`,
   `trigger`, `changed_count`
 - **Skipped:** write `status=skipped`, `sha=<candidate sha>`, `duration_s=0`
+
+Every record, whatever its status, carries `networking`, collected fresh just
+before the write (`10_networking.md`).
 
 `<sha run>` is the new sha for `trigger=sha_change` and `last_sha` for
 `trigger=reconcile`.

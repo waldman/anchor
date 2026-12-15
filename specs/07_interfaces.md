@@ -62,11 +62,31 @@ type StateRecord struct {
     ChangedCount  *int          // nil for "skipped" or unknown
     DaemonVersion string
     Error         string
+    Networking    *Networking   // nil when collection failed or found nothing
+}
+
+type Networking struct {
+    IP      map[string]string   // interface (or "default") → "10.0.1.15"
+    Prefix  map[string]int      // interface (or "default") → 24
+    Network map[string]string   // interface (or "default") → "10.0.1.0/24"
 }
 ```
 
 Real implementation: writes to both `state.json` and DynamoDB.
 Mock implementation: captures records for assertion in tests.
+
+## `NetworkInspector`
+
+```go
+type NetworkInspector interface {
+    // Inspect returns the host's published networking (spec 10).
+    // nil, nil when no interface qualifies.
+    Inspect() (*Networking, error)
+}
+```
+
+Real implementation: `net.Interfaces()` plus `/proc/net/route`.
+Mock implementation: returns a fixed value or error.
 
 ## `Config`
 
@@ -121,8 +141,9 @@ type LogConfig struct {
 s3Client  := s3.NewAWSClient(cfg)
 runner    := runner.NewAnsibleRunner(cfg)
 store     := state.NewCompositeStore(cfg)   // local + DynamoDB
+inspector := netinfo.NewInspector()
 
-daemon := daemon.New(cfg, s3Client, runner, store)
+daemon := daemon.New(cfg, s3Client, runner, store, inspector)
 daemon.Run(ctx)
 ```
 
