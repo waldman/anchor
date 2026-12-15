@@ -3,13 +3,16 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/waldman/anchor/config"
+	"github.com/waldman/anchor/runner"
 	"github.com/waldman/anchor/state"
 )
 
@@ -57,12 +60,30 @@ func (m *mockS3) DownloadTree(_ context.Context, prefix, destDir string) error {
 type mockRunner struct {
 	err      error
 	duration time.Duration
-	calls    int
+	changed  *int
+	calls    int      // Apply calls
+	checks   int      // Check calls
+	dirs     []string // treeDir of every Apply/Check call, in order
 }
 
-func (m *mockRunner) Apply(_ context.Context, _, _, _ string) (time.Duration, error) {
+func (m *mockRunner) Apply(_ context.Context, treeDir, _, _ string) (runner.Result, error) {
 	m.calls++
-	return m.duration, m.err
+	m.dirs = append(m.dirs, treeDir)
+	return runner.Result{Duration: m.duration, ChangedCount: m.changed}, m.err
+}
+
+func (m *mockRunner) Check(_ context.Context, treeDir, _, _ string, out io.Writer) (runner.Result, error) {
+	m.checks++
+	m.dirs = append(m.dirs, treeDir)
+	fmt.Fprintln(out, "check output")
+	return runner.Result{Duration: m.duration, ChangedCount: m.changed}, m.err
+}
+
+func (m *mockRunner) lastDir() string {
+	if len(m.dirs) == 0 {
+		return ""
+	}
+	return m.dirs[len(m.dirs)-1]
 }
 
 type mockStore struct {
@@ -79,13 +100,20 @@ func (m *mockStore) Write(_ context.Context, r state.Record) error {
 const testNode = "home/production/web"
 const testSHA = "abc1234def5678"
 
-func newTestDaemon(t *testing.T, s3c *mockS3, r *mockRunner, store *mockStore) *Daemon {
+// newTestDaemon builds a daemon with reconcile disabled (pre-reconcile behaviour).
+func newTestDaemon(t *testing.T, s3c *mockS3, r runner.Runner, store *mockStore) *Daemon {
+	t.Helper()
+	return newDaemon(t, s3c, r, store, t.TempDir(), false)
+}
+
+func newDaemon(t *testing.T, s3c *mockS3, r runner.Runner, store *mockStore, workDir string, reconcile bool) *Daemon {
 	t.Helper()
 	cfg := &config.Config{
 		Daemon: config.DaemonConfig{
 			Node:         testNode,
 			PollInterval: time.Minute,
-			WorkingDir:   t.TempDir(),
+			WorkingDir:   workDir,
+			Reconcile:    reconcile,
 		},
 		Ansible: config.AnsibleConfig{PlaybookBin: "ansible-playbook"},
 	}
@@ -350,5 +378,422 @@ func TestRunOnce_StateRecordFields(t *testing.T) {
 	}
 	if r.ApplyTime.IsZero() {
 		t.Error("apply_time should not be zero")
+	}
+}
+
+// ── reconcile / promotion (specs/03_daemon_loop.md) ──────────────────────────
+
+const testSHA2 = "fff9999eee8888"
+
+func intPtr(n int) *int { return &n }
+
+// flipTo adds a valid tree for sha to the mock S3 and points current at it.
+func (m *mockS3) flipTo(sha string) {
+	m.objects["current"] = []byte(sha)
+	m.objects[fmt.Sprintf("commits/%s/nodes/%s.yml", sha, testNode)] = []byte("---")
+}
+
+func readAnchorSHA(t *testing.T, workDir string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(workDir, "current", ".anchor_sha"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+func TestRunOnce_SuccessAppliesFromStagingAndPromotes(t *testing.T) {
+	workDir := t.TempDir()
+	r := &mockRunner{}
+	d := newDaemon(t, s3WithTree(testSHA, testNode, nil), r, &mockStore{}, workDir, true)
+
+	if err := d.runOnce(context.Background()); err != nil {
+		t.Fatalf("runOnce: %v", err)
+	}
+
+	if want := filepath.Join(workDir, "staging", testSHA); r.lastDir() != want {
+		t.Errorf("apply ran in %q, want %q", r.lastDir(), want)
+	}
+	if got := readAnchorSHA(t, workDir); got != testSHA {
+		t.Errorf("current/.anchor_sha = %q, want %q", got, testSHA)
+	}
+	if _, err := os.Stat(filepath.Join(workDir, "current", "nodes", testNode+".yml")); err != nil {
+		t.Errorf("promoted tree missing node file: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(workDir, "staging", testSHA)); !os.IsNotExist(err) {
+		t.Errorf("staging/<sha> should be gone after promotion")
+	}
+}
+
+func TestRunOnce_ShaChangeRecordHasTriggerAndChangedCount(t *testing.T) {
+	store := &mockStore{}
+	r := &mockRunner{changed: intPtr(4)}
+	d := newDaemon(t, s3WithTree(testSHA, testNode, nil), r, store, t.TempDir(), true)
+	d.runOnce(context.Background())
+
+	rec := store.records[0]
+	if rec.Trigger != "sha_change" {
+		t.Errorf("trigger = %q, want sha_change", rec.Trigger)
+	}
+	if rec.ChangedCount == nil || *rec.ChangedCount != 4 {
+		t.Errorf("changed_count = %v, want 4", rec.ChangedCount)
+	}
+}
+
+func TestRunOnce_Reconcile_SameSHA_RerunsCurrentTree(t *testing.T) {
+	workDir := t.TempDir()
+	store := &mockStore{}
+	r := &mockRunner{changed: intPtr(0)}
+	d := newDaemon(t, s3WithTree(testSHA, testNode, nil), r, store, workDir, true)
+	d.runOnce(context.Background()) // sha_change
+
+	r.changed = intPtr(1) // someone deleted a managed file
+	if err := d.runOnce(context.Background()); err != nil {
+		t.Fatalf("reconcile runOnce: %v", err)
+	}
+
+	if r.calls != 2 {
+		t.Fatalf("runner called %d times, want 2", r.calls)
+	}
+	if want := filepath.Join(workDir, "current"); r.lastDir() != want {
+		t.Errorf("reconcile ran in %q, want %q", r.lastDir(), want)
+	}
+	rec := store.records[len(store.records)-1]
+	if rec.Trigger != "reconcile" || rec.SHA != testSHA || rec.Status != "success" {
+		t.Errorf("record = %+v, want success/reconcile on %s", rec, testSHA)
+	}
+	if rec.ChangedCount == nil || *rec.ChangedCount != 1 {
+		t.Errorf("changed_count = %v, want 1 (drift)", rec.ChangedCount)
+	}
+}
+
+func TestRunOnce_ReconcileDisabled_NoRunOnSameSHA(t *testing.T) {
+	store := &mockStore{}
+	r := &mockRunner{}
+	d := newDaemon(t, s3WithTree(testSHA, testNode, nil), r, store, t.TempDir(), false)
+	d.runOnce(context.Background())
+	d.runOnce(context.Background())
+
+	if r.calls != 1 {
+		t.Errorf("runner called %d times, want 1 (no reconcile)", r.calls)
+	}
+	if len(store.records) != 1 {
+		t.Errorf("state written %d times, want 1", len(store.records))
+	}
+}
+
+func TestRunOnce_ReconcileFailure_KeepsLastSHA(t *testing.T) {
+	workDir := t.TempDir()
+	store := &mockStore{}
+	r := &mockRunner{}
+	d := newDaemon(t, s3WithTree(testSHA, testNode, nil), r, store, workDir, true)
+	d.runOnce(context.Background())
+
+	r.err = fmt.Errorf("task failed")
+	if err := d.runOnce(context.Background()); err == nil {
+		t.Error("failed reconcile should return an error")
+	}
+
+	rec := store.records[len(store.records)-1]
+	if rec.Status != "failed" || rec.Trigger != "reconcile" {
+		t.Errorf("record = %+v, want failed/reconcile", rec)
+	}
+	if d.lastSHA != testSHA || readAnchorSHA(t, workDir) != testSHA {
+		t.Errorf("lastSHA = %q, .anchor_sha = %q; want both %q", d.lastSHA, readAnchorSHA(t, workDir), testSHA)
+	}
+}
+
+func TestRunOnce_FailedNewSHA_NeverReachesCurrent(t *testing.T) {
+	workDir := t.TempDir()
+	store := &mockStore{}
+	r := &mockRunner{}
+	s3c := s3WithTree(testSHA, testNode, nil)
+	d := newDaemon(t, s3c, r, store, workDir, true)
+	d.runOnce(context.Background()) // A applied
+
+	s3c.flipTo(testSHA2)
+	r.err = fmt.Errorf("playbook error")
+	d.runOnce(context.Background()) // B fails
+
+	if want := filepath.Join(workDir, "staging", testSHA2); r.lastDir() != want {
+		t.Errorf("B applied in %q, want %q", r.lastDir(), want)
+	}
+	rec := store.records[len(store.records)-1]
+	if rec.Status != "failed" || rec.Trigger != "sha_change" || rec.SHA != testSHA2 {
+		t.Errorf("record = %+v, want failed/sha_change on B", rec)
+	}
+	if got := readAnchorSHA(t, workDir); got != testSHA {
+		t.Errorf("current/.anchor_sha = %q, want %q (failed tree must not be promoted)", got, testSHA)
+	}
+	if d.lastSHA != testSHA {
+		t.Errorf("lastSHA = %q, want %q", d.lastSHA, testSHA)
+	}
+	if _, err := os.Stat(filepath.Join(workDir, "staging", testSHA2)); !os.IsNotExist(err) {
+		t.Error("failed staging tree should be deleted")
+	}
+
+	r.err = nil
+	d.runOnce(context.Background()) // B retried as sha_change, not a reconcile of A
+	rec = store.records[len(store.records)-1]
+	if rec.Trigger != "sha_change" || rec.SHA != testSHA2 || rec.Status != "success" {
+		t.Errorf("retry record = %+v, want success/sha_change on B", rec)
+	}
+}
+
+func TestNew_LoadsLastSHAFromDisk(t *testing.T) {
+	workDir := t.TempDir()
+	s3c := s3WithTree(testSHA, testNode, nil)
+	d1 := newDaemon(t, s3c, &mockRunner{}, &mockStore{}, workDir, true)
+	d1.runOnce(context.Background())
+
+	// restart: a new daemon on the same working dir
+	store := &mockStore{}
+	d2 := newDaemon(t, s3c, &mockRunner{}, store, workDir, true)
+	if d2.lastSHA != testSHA {
+		t.Fatalf("lastSHA after restart = %q, want %q", d2.lastSHA, testSHA)
+	}
+	d2.runOnce(context.Background())
+	if store.records[0].Trigger != "reconcile" {
+		t.Errorf("first tick after restart: trigger = %q, want reconcile", store.records[0].Trigger)
+	}
+}
+
+func TestNew_NoTreeOnDisk_EmptyLastSHA(t *testing.T) {
+	d := newDaemon(t, s3WithTree(testSHA, testNode, nil), &mockRunner{}, &mockStore{}, t.TempDir(), true)
+	if d.lastSHA != "" {
+		t.Errorf("lastSHA = %q, want empty on a fresh working dir", d.lastSHA)
+	}
+}
+
+func TestRunOnce_CanarySkip_ReconcilesLastSHA(t *testing.T) {
+	workDir := t.TempDir()
+	store := &mockStore{}
+	r := &mockRunner{}
+	s3c := s3WithTree(testSHA, testNode, nil)
+	d := newDaemon(t, s3c, r, store, workDir, true)
+	d.runOnce(context.Background()) // A applied
+
+	s3c.flipTo(testSHA2)
+	s3c.objects[fmt.Sprintf("commits/%s/canary/%s.txt", testSHA2, testNode)] = []byte("other-host.example.com\n")
+	d.runOnce(context.Background())
+
+	if want := filepath.Join(workDir, "current"); r.lastDir() != want {
+		t.Errorf("ran in %q, want %q (reconcile A)", r.lastDir(), want)
+	}
+	rec := store.records[len(store.records)-1]
+	if rec.Status != "success" || rec.Trigger != "reconcile" || rec.SHA != testSHA {
+		t.Errorf("record = %+v, want success/reconcile on A", rec)
+	}
+	for _, rr := range store.records {
+		if rr.Status == "skipped" {
+			t.Error("no skipped record expected when reconcile runs")
+		}
+	}
+}
+
+func TestRunOnce_S3Error_ReconcilesLastSHA(t *testing.T) {
+	workDir := t.TempDir()
+	store := &mockStore{}
+	r := &mockRunner{}
+	s3c := s3WithTree(testSHA, testNode, nil)
+	d := newDaemon(t, s3c, r, store, workDir, true)
+	d.runOnce(context.Background())
+
+	s3c.err = fmt.Errorf("connection refused")
+	if err := d.runOnce(context.Background()); err != nil {
+		t.Errorf("successful reconcile after S3 error should return nil, got %v", err)
+	}
+	if r.calls != 2 || r.lastDir() != filepath.Join(workDir, "current") {
+		t.Errorf("expected a reconcile run in current/, calls=%d dir=%q", r.calls, r.lastDir())
+	}
+}
+
+func TestRunOnce_DownloadFailure_ReconcilesLastSHA(t *testing.T) {
+	workDir := t.TempDir()
+	store := &mockStore{}
+	r := &mockRunner{}
+	s3c := s3WithTree(testSHA, testNode, nil)
+	d := newDaemon(t, s3c, r, store, workDir, true)
+	d.runOnce(context.Background())
+
+	s3c.objects["current"] = []byte(testSHA2) // B has no tree: node file missing
+	d.runOnce(context.Background())
+
+	rec := store.records[len(store.records)-1]
+	if rec.Trigger != "reconcile" || rec.SHA != testSHA {
+		t.Errorf("record = %+v, want reconcile on A", rec)
+	}
+	if _, err := os.Stat(filepath.Join(workDir, "staging", testSHA2)); !os.IsNotExist(err) {
+		t.Error("staging for the failed download should be deleted")
+	}
+}
+
+// ── concurrency and splay ────────────────────────────────────────────────────
+
+type slowRunner struct {
+	active, maxActive, calls atomic.Int32
+}
+
+func (s *slowRunner) Apply(_ context.Context, _, _, _ string) (runner.Result, error) {
+	n := s.active.Add(1)
+	for {
+		m := s.maxActive.Load()
+		if n <= m || s.maxActive.CompareAndSwap(m, n) {
+			break
+		}
+	}
+	s.calls.Add(1)
+	time.Sleep(5 * time.Millisecond)
+	s.active.Add(-1)
+	return runner.Result{ChangedCount: intPtr(0)}, nil
+}
+
+func (s *slowRunner) Check(context.Context, string, string, string, io.Writer) (runner.Result, error) {
+	return runner.Result{}, nil
+}
+
+func TestRun_NeverOverlapsRuns(t *testing.T) {
+	r := &slowRunner{}
+	d := newDaemon(t, s3WithTree(testSHA, testNode, nil), r, &mockStore{}, t.TempDir(), true)
+	d.cfg.Daemon.PollInterval = time.Millisecond // ticks fire faster than a run takes
+
+	ctx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+	d.Run(ctx)
+
+	if r.calls.Load() < 2 {
+		t.Fatalf("expected several runs, got %d", r.calls.Load())
+	}
+	if r.maxActive.Load() != 1 {
+		t.Errorf("max concurrent runs = %d, want 1", r.maxActive.Load())
+	}
+}
+
+func TestSplay_WithinTenPercent(t *testing.T) {
+	interval := 10 * time.Minute
+	for i := 0; i < 1000; i++ {
+		if s := splay(interval); s < 0 || s >= interval/10 {
+			t.Fatalf("splay = %v, want [0, %v)", s, interval/10)
+		}
+	}
+	if s := splay(5 * time.Nanosecond); s != 0 {
+		t.Errorf("splay of a tiny interval = %v, want 0", s)
+	}
+}
+
+// ── --dry (specs/09_dry_run.md) ──────────────────────────────────────────────
+
+func dryDaemon(t *testing.T, s3c *mockS3, r *mockRunner, store *mockStore) (*Daemon, string) {
+	t.Helper()
+	workDir := t.TempDir()
+	return newDaemon(t, s3c, r, store, workDir, true), workDir
+}
+
+func TestDry_ExitCodes(t *testing.T) {
+	cases := []struct {
+		name    string
+		changed *int
+		err     error
+		want    int
+	}{
+		{"in sync", intPtr(0), nil, 0},
+		{"would change", intPtr(2), nil, 2},
+		{"check failed", intPtr(0), fmt.Errorf("exit 2"), 1},
+		{"no recap", nil, nil, 1},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := &mockRunner{changed: c.changed, err: c.err}
+			store := &mockStore{}
+			d, workDir := dryDaemon(t, s3WithTree(testSHA, testNode, nil), r, store)
+
+			var out strings.Builder
+			if got := d.Dry(context.Background(), &out); got != c.want {
+				t.Errorf("exit = %d, want %d", got, c.want)
+			}
+			if r.checks != 1 || r.calls != 0 {
+				t.Errorf("checks=%d applies=%d, want 1 and 0", r.checks, r.calls)
+			}
+			if len(store.records) != 0 {
+				t.Errorf("dry wrote %d state records, want 0", len(store.records))
+			}
+			if want := filepath.Join(workDir, "dry", testSHA); r.lastDir() != want {
+				t.Errorf("check ran in %q, want %q", r.lastDir(), want)
+			}
+			if _, err := os.Stat(filepath.Join(workDir, "dry")); !os.IsNotExist(err) {
+				t.Error("dry scratch dir should be removed")
+			}
+			if _, err := os.Stat(filepath.Join(workDir, "current")); !os.IsNotExist(err) {
+				t.Error("dry must not create current/")
+			}
+			if !strings.Contains(out.String(), "check output") {
+				t.Errorf("ansible output not streamed: %q", out.String())
+			}
+		})
+	}
+}
+
+func TestDry_ChecksLastSHAWhenCanarySkips(t *testing.T) {
+	r := &mockRunner{changed: intPtr(0)}
+	s3c := s3WithTree(testSHA, testNode, nil)
+	d, workDir := dryDaemon(t, s3c, r, &mockStore{})
+	d.runOnce(context.Background()) // A applied
+
+	s3c.flipTo(testSHA2)
+	s3c.objects[fmt.Sprintf("commits/%s/canary/%s.txt", testSHA2, testNode)] = []byte("other-host.example.com\n")
+	d.Dry(context.Background(), io.Discard)
+
+	if want := filepath.Join(workDir, "dry", testSHA); r.lastDir() != want {
+		t.Errorf("check ran in %q, want %q (last_sha)", r.lastDir(), want)
+	}
+	if readAnchorSHA(t, workDir) != testSHA {
+		t.Error("dry must not touch current/.anchor_sha")
+	}
+}
+
+func TestDry_ChecksNewSHAWhenCanaryAdmits(t *testing.T) {
+	r := &mockRunner{changed: intPtr(0)}
+	s3c := s3WithTree(testSHA, testNode, nil)
+	d, workDir := dryDaemon(t, s3c, r, &mockStore{})
+	d.runOnce(context.Background()) // A applied
+
+	s3c.flipTo(testSHA2)
+	d.Dry(context.Background(), io.Discard)
+
+	if want := filepath.Join(workDir, "dry", testSHA2); r.lastDir() != want {
+		t.Errorf("check ran in %q, want %q (new sha)", r.lastDir(), want)
+	}
+	if d.lastSHA != testSHA {
+		t.Errorf("dry changed lastSHA to %q", d.lastSHA)
+	}
+}
+
+func TestDry_NoDesiredState(t *testing.T) {
+	r := &mockRunner{}
+	s3c := s3WithTree(testSHA, testNode, map[string][]byte{
+		fmt.Sprintf("commits/%s/canary/%s.txt", testSHA, testNode): []byte(""),
+	})
+	d, _ := dryDaemon(t, s3c, r, &mockStore{})
+
+	var out strings.Builder
+	if got := d.Dry(context.Background(), &out); got != 0 {
+		t.Errorf("exit = %d, want 0", got)
+	}
+	if r.checks != 0 {
+		t.Errorf("check ran %d times, want 0", r.checks)
+	}
+	if !strings.Contains(out.String(), "no desired state") {
+		t.Errorf("expected explanation, got %q", out.String())
+	}
+}
+
+func TestDry_S3Error(t *testing.T) {
+	r := &mockRunner{}
+	d, _ := dryDaemon(t, &mockS3{err: fmt.Errorf("connection refused")}, r, &mockStore{})
+	if got := d.Dry(context.Background(), io.Discard); got != 1 {
+		t.Errorf("exit = %d, want 1", got)
+	}
+	if r.checks != 0 {
+		t.Error("no check expected when current is unreadable")
 	}
 }

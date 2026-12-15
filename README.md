@@ -2,7 +2,9 @@
 
 Pull-based configuration management daemon. Anchor polls an S3 bucket for a
 desired-state Ansible tree, downloads it when the sha changes, and applies it
-locally via `ansible-playbook`. No master server. No proprietary DSL. No lock-in.
+locally via `ansible-playbook`. Between changes it re-applies the last good tree
+on every poll, so manual drift is corrected. No master server. No proprietary
+DSL. No lock-in.
 
 ```
 anchor -config /etc/anchor/anchor.toml
@@ -23,6 +25,24 @@ Anchor follows a three-layer taxonomy:
 Operators push a new tree to S3 under `commits/<sha>/`, then write the sha to
 `current`. On the next poll, every daemon that sees the change downloads the
 tree and applies the node's file.
+
+### Drift correction (reconcile)
+
+On every poll where no new sha applies, Anchor re-runs the last successfully
+applied tree (`trigger=reconcile`). A file edited or deleted by hand, or a
+stopped service, is restored within one `poll_interval`. Like Puppet's run
+interval. Set `daemon.reconcile = false` to apply only when the sha changes.
+
+- Only a tree that applied successfully is ever reconciled. A failed new sha is
+  retried on the next poll, never promoted.
+- A host the canary holds back keeps reconciling the sha it already has.
+- If S3 is unreachable, the host keeps reconciling from the tree on disk.
+- Each wait between polls gets a random 0–10% extra, so a fleet does not poll
+  in lockstep.
+
+**Roles must be idempotent.** With reconcile on, every task runs on every poll.
+A `command`/`shell` task without `changed_when` reports `changed` every time
+and shows up as drift (`changed_count > 0`) on every reconcile run.
 
 ---
 
@@ -86,7 +106,17 @@ anchor -config /etc/anchor/anchor.toml
 
 # Run as a daemon (for systemd)
 anchor -config /etc/anchor/anchor.toml --daemon
+
+# Dry run: show what applying would change, change nothing (like puppet --noop)
+anchor -config /etc/anchor/anchor.toml --dry
 ```
+
+`--dry` runs `ansible-playbook --check --diff` once against this host's desired
+state (the new sha if the canary admits the host, else the last applied sha),
+prints the diff and exits: `0` in sync, `2` would change, `1` error. It writes
+no state and cannot be combined with `--daemon`. Ansible's check-mode limits
+apply: `command`/`shell` tasks are skipped, and tasks depending on earlier
+changes may fail. See [`specs/09_dry_run.md`](specs/09_dry_run.md).
 
 ---
 
@@ -99,6 +129,7 @@ Full reference: [`anchor.toml.example`](anchor.toml.example)
 | `daemon.node` | yes | — | Node path in S3 tree (`home/production/web_server`) |
 | `daemon.poll_interval` | yes | — | Poll interval (`30s`, `5m`, `1h`) |
 | `daemon.working_dir` | no | `/var/lib/anchor` | Where sha trees are downloaded |
+| `daemon.reconcile` | no | `true` | Re-apply the last good tree on every poll (drift correction). `false` = apply only on sha change |
 | `s3.bucket` | yes | — | S3 bucket, optionally with key prefix (`my-bucket/prod`) |
 | `aws.region` | yes | — | AWS region |
 | `aws.access_key_id` | no | — | Explicit credentials (omit to use instance profile) |
@@ -165,6 +196,8 @@ web-02.example.com
 ```
 
 Absent = all machines apply. Empty = no machines apply (emergency block).
+Machines held back keep reconciling their current sha, so their DynamoDB record
+shows the previous sha (`skipped` only with `reconcile = false`).
 
 ### Host-specific variables
 
@@ -176,7 +209,8 @@ because Anchor writes an inventory file containing the real hostname at fetch ti
 
 ## Fleet state (DynamoDB)
 
-Anchor writes one record per machine to DynamoDB after every apply:
+Anchor writes one record per machine to DynamoDB after every run (with
+reconcile on, once per poll):
 
 ```
 hostname        (PK)   web-01.example.com
@@ -185,6 +219,8 @@ sha                    abc1234def5678
 status                 success / failed / skipped
 apply_time             2026-08-10T14:23:01Z
 duration_s             47
+trigger                sha_change / reconcile (absent on skipped)
+changed_count          changed=N from the Ansible recap (absent if unknown)
 daemon_version         0.1.0
 error                  (empty unless failed)
 ttl                    (auto-purged after ttl_days)
@@ -202,6 +238,9 @@ aws dynamodb create-table \
 ```
 
 Enable TTL on the `ttl` attribute in the AWS console or via CLI.
+
+Drift is a reconcile run that had to change something:
+`trigger = reconcile AND changed_count > 0`.
 
 ---
 
