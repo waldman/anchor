@@ -2,8 +2,11 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,13 +21,21 @@ import (
 // Version is set at release time by goreleaser (-X ldflag) from the git tag.
 var Version = "dev"
 
+const (
+	triggerShaChange = "sha_change"
+	triggerReconcile = "reconcile"
+
+	// shaMarker sits at the root of current/ and names the sha of that tree.
+	shaMarker = ".anchor_sha"
+)
+
 type Daemon struct {
 	cfg      *config.Config
 	s3       s3.Client
 	runner   runner.Runner
 	store    state.Store
 	hostname string
-	lastSHA  string
+	lastSHA  string // sha of the last successful run; the tree in current/
 }
 
 func New(cfg *config.Config, s3c s3.Client, r runner.Runner, store state.Store) (*Daemon, error) {
@@ -38,17 +49,32 @@ func New(cfg *config.Config, s3c s3.Client, r runner.Runner, store state.Store) 
 		runner:   r,
 		store:    store,
 		hostname: hostname,
+		lastSHA:  readLastSHA(cfg.Daemon.WorkingDir),
 	}, nil
 }
 
-// RunOnce polls S3 once, applies if the sha has changed, and returns.
-// Returns an error if the apply failed or S3 was unreachable.
-// A skipped apply (canary or sha unchanged) returns nil.
+// readLastSHA returns the sha recorded in current/.anchor_sha, or "" when
+// there is no promoted tree yet.
+func readLastSHA(workingDir string) string {
+	data, err := os.ReadFile(filepath.Join(workingDir, "current", shaMarker))
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("cannot read last applied sha; starting without one", "error", err)
+		}
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
+// RunOnce runs a single tick (see specs/03_daemon_loop.md) and returns.
+// Returns an error if the run failed, or if no run happened because S3 or
+// the download failed. A canary skip or an idle tick returns nil.
 func (d *Daemon) RunOnce(ctx context.Context) error {
 	return d.runOnce(ctx)
 }
 
-// Run polls S3 on each tick and applies when the sha changes.
+// Run runs a tick immediately, then one every poll_interval plus splay.
+// Ticks are serial, so at most one run executes at any time.
 // Blocks until ctx is cancelled.
 func (d *Daemon) Run(ctx context.Context) {
 	slog.Info("anchor starting",
@@ -56,11 +82,14 @@ func (d *Daemon) Run(ctx context.Context) {
 		"node", d.cfg.Daemon.Node,
 		"hostname", d.hostname,
 		"poll_interval", d.cfg.Daemon.PollInterval,
+		"reconcile", d.cfg.Daemon.Reconcile,
+		"last_sha", d.lastSHA,
 	)
 	_ = d.runOnce(ctx)
 	for {
+		wait := d.cfg.Daemon.PollInterval + splay(d.cfg.Daemon.PollInterval)
 		select {
-		case <-time.After(d.cfg.Daemon.PollInterval):
+		case <-time.After(wait):
 			_ = d.runOnce(ctx)
 		case <-ctx.Done():
 			slog.Info("anchor stopping")
@@ -69,30 +98,34 @@ func (d *Daemon) Run(ctx context.Context) {
 	}
 }
 
+// splay returns a random duration in [0, interval/10), so a fleet started
+// together does not poll in lockstep.
+func splay(interval time.Duration) time.Duration {
+	limit := int64(interval / 10)
+	if limit <= 0 {
+		return 0
+	}
+	return time.Duration(rand.Int64N(limit))
+}
+
 func (d *Daemon) runOnce(ctx context.Context) error {
 	sha, err := d.pollCurrent(ctx)
 	if err != nil {
 		slog.Error("poll failed", "error", err)
-		return err
+		return d.reconcileOr(ctx, err)
 	}
 	if sha == d.lastSHA {
 		slog.Debug("no change", "sha", sha)
-		return nil
+		return d.reconcileOr(ctx, nil)
 	}
 
 	slog.Info("new sha detected", "sha", sha, "previous", d.lastSHA)
 
-	apply, err := d.checkCanary(ctx, sha)
-	if err != nil {
-		slog.Error("canary check error, skipping apply", "sha", sha, "error", err)
-		d.writeState(ctx, state.Record{
-			Hostname: d.hostname, Node: d.cfg.Daemon.Node, SHA: sha,
-			Status: "skipped", ApplyTime: time.Now().UTC(), DaemonVersion: Version,
-		})
-		return nil
-	}
-	if !apply {
-		slog.Info("canary: sha not for this host, skipping", "sha", sha, "hostname", d.hostname)
+	if !d.canaryAdmits(ctx, sha) {
+		if d.canReconcile() {
+			slog.Info("canary: holding at last applied sha", "sha", sha, "last_sha", d.lastSHA)
+			return d.reconcile(ctx)
+		}
 		d.writeState(ctx, state.Record{
 			Hostname: d.hostname, Node: d.cfg.Daemon.Node, SHA: sha,
 			Status: "skipped", ApplyTime: time.Now().UTC(), DaemonVersion: Version,
@@ -100,33 +133,157 @@ func (d *Daemon) runOnce(ctx context.Context) error {
 		return nil
 	}
 
-	treeDir, err := d.fetchTree(ctx, sha)
-	if err != nil {
+	stagingDir := filepath.Join(d.cfg.Daemon.WorkingDir, "staging", sha)
+	if err := d.downloadTree(ctx, sha, stagingDir); err != nil {
 		slog.Error("fetch tree failed", "sha", sha, "error", err)
-		return err
+		return d.reconcileOr(ctx, err)
 	}
+	return d.applyNew(ctx, sha, stagingDir)
+}
 
-	duration, applyErr := d.runner.Apply(ctx, treeDir, d.cfg.Daemon.Node, d.hostname)
-	now := time.Now().UTC()
+// canReconcile reports whether a reconcile run is possible this tick.
+func (d *Daemon) canReconcile() bool {
+	return d.cfg.Daemon.Reconcile && d.lastSHA != ""
+}
 
+// reconcileOr reconciles if possible; otherwise it returns cause unchanged.
+func (d *Daemon) reconcileOr(ctx context.Context, cause error) error {
+	if d.canReconcile() {
+		return d.reconcile(ctx)
+	}
+	return cause
+}
+
+// canaryAdmits reports whether this host should apply sha. A canary S3 error
+// is a skip (safe default, specs/04_canary.md).
+func (d *Daemon) canaryAdmits(ctx context.Context, sha string) bool {
+	admit, err := d.checkCanary(ctx, sha)
+	if err != nil {
+		slog.Error("canary check error, treating as skip", "sha", sha, "error", err)
+		return false
+	}
+	if !admit {
+		slog.Info("canary: sha not for this host", "sha", sha, "hostname", d.hostname)
+	}
+	return admit
+}
+
+// applyNew runs a freshly downloaded tree from staging and promotes it to
+// current/ only on success, so current/ always holds a known-good tree.
+func (d *Daemon) applyNew(ctx context.Context, sha, stagingDir string) error {
+	res, applyErr := d.runner.Apply(ctx, stagingDir, d.cfg.Daemon.Node, d.hostname)
 	if applyErr != nil {
-		slog.Error("apply failed", "sha", sha, "error", applyErr)
-		d.writeState(ctx, state.Record{
-			Hostname: d.hostname, Node: d.cfg.Daemon.Node, SHA: sha,
-			Status: "failed", ApplyTime: now, DurationS: int(duration.Seconds()),
-			DaemonVersion: Version, Error: applyErr.Error(),
-		})
+		os.RemoveAll(stagingDir)
+		slog.Error("apply failed", "sha", sha, "trigger", triggerShaChange, "error", applyErr)
+		d.writeRun(ctx, sha, triggerShaChange, res, applyErr)
 		return applyErr
 	}
 
-	slog.Info("apply succeeded", "sha", sha, "duration_s", int(duration.Seconds()))
+	slog.Info("apply succeeded", "sha", sha, "trigger", triggerShaChange, "duration_s", int(res.Duration.Seconds()))
+	d.writeRun(ctx, sha, triggerShaChange, res, nil)
+
+	if err := d.promote(sha, stagingDir); err != nil {
+		// The host is changed but current/ is not trustworthy: forget last_sha so
+		// the next tick re-applies the sha as a sha_change run.
+		slog.Error("promote tree failed", "sha", sha, "error", err)
+		d.lastSHA = ""
+		return err
+	}
 	d.lastSHA = sha
-	d.writeState(ctx, state.Record{
-		Hostname: d.hostname, Node: d.cfg.Daemon.Node, SHA: sha,
-		Status: "success", ApplyTime: now, DurationS: int(duration.Seconds()),
-		DaemonVersion: Version,
-	})
 	return nil
+}
+
+// promote marks stagingDir with its sha and swaps it into current/.
+func (d *Daemon) promote(sha, stagingDir string) error {
+	defer os.RemoveAll(stagingDir) // no-op once renamed
+	if err := os.WriteFile(filepath.Join(stagingDir, shaMarker), []byte(sha+"\n"), 0644); err != nil {
+		return fmt.Errorf("write %s: %w", shaMarker, err)
+	}
+	currentDir := filepath.Join(d.cfg.Daemon.WorkingDir, "current")
+	if err := os.RemoveAll(currentDir); err != nil {
+		return fmt.Errorf("remove current: %w", err)
+	}
+	if err := os.Rename(stagingDir, currentDir); err != nil {
+		return fmt.Errorf("activate tree: %w", err)
+	}
+	return nil
+}
+
+// reconcile re-applies last_sha from current/. It never changes last_sha.
+func (d *Daemon) reconcile(ctx context.Context) error {
+	currentDir := filepath.Join(d.cfg.Daemon.WorkingDir, "current")
+	res, err := d.runner.Apply(ctx, currentDir, d.cfg.Daemon.Node, d.hostname)
+	if err != nil {
+		slog.Error("reconcile failed", "sha", d.lastSHA, "error", err)
+		d.writeRun(ctx, d.lastSHA, triggerReconcile, res, err)
+		return err
+	}
+	if res.ChangedCount != nil && *res.ChangedCount > 0 {
+		slog.Warn("drift corrected", "sha", d.lastSHA, "changed_count", *res.ChangedCount)
+	} else {
+		slog.Info("reconcile succeeded", "sha", d.lastSHA, "duration_s", int(res.Duration.Seconds()))
+	}
+	d.writeRun(ctx, d.lastSHA, triggerReconcile, res, nil)
+	return nil
+}
+
+// writeRun records the outcome of a run (success when runErr is nil).
+func (d *Daemon) writeRun(ctx context.Context, sha, trigger string, res runner.Result, runErr error) {
+	r := state.Record{
+		Hostname: d.hostname, Node: d.cfg.Daemon.Node, SHA: sha,
+		Status: "success", ApplyTime: time.Now().UTC(), DurationS: int(res.Duration.Seconds()),
+		DaemonVersion: Version, Trigger: trigger, ChangedCount: res.ChangedCount,
+	}
+	if runErr != nil {
+		r.Status = "failed"
+		r.Error = runErr.Error()
+	}
+	d.writeState(ctx, r)
+}
+
+// Dry checks this host's desired state with ansible-playbook --check --diff
+// and returns the process exit code: 0 in sync, 2 would change, 1 error.
+// It never writes state and never touches current/ or staging/.
+// See specs/09_dry_run.md.
+func (d *Daemon) Dry(ctx context.Context, out io.Writer) int {
+	sha, err := d.pollCurrent(ctx)
+	if err != nil {
+		fmt.Fprintf(out, "anchor: cannot read current: %v\n", err)
+		return 1
+	}
+
+	candidate := d.lastSHA
+	if sha != d.lastSHA && d.canaryAdmits(ctx, sha) {
+		candidate = sha
+	}
+	if candidate == "" {
+		fmt.Fprintln(out, "anchor: no desired state for this host (canary skips current and nothing was applied yet)")
+		return 0
+	}
+
+	dryDir := filepath.Join(d.cfg.Daemon.WorkingDir, "dry", candidate)
+	defer os.RemoveAll(filepath.Join(d.cfg.Daemon.WorkingDir, "dry"))
+	if err := d.downloadTree(ctx, candidate, dryDir); err != nil {
+		fmt.Fprintf(out, "anchor: %v\n", err)
+		return 1
+	}
+
+	fmt.Fprintf(out, "anchor: checking sha %s\n", candidate)
+	res, err := d.runner.Check(ctx, dryDir, d.cfg.Daemon.Node, d.hostname, out)
+	switch {
+	case err != nil:
+		fmt.Fprintf(out, "anchor: check failed: %v\n", err)
+		return 1
+	case res.ChangedCount == nil:
+		fmt.Fprintln(out, "anchor: no PLAY RECAP in ansible output; cannot tell whether the host is in sync")
+		return 1
+	case *res.ChangedCount > 0:
+		fmt.Fprintf(out, "anchor: would change %d task(s)\n", *res.ChangedCount)
+		return 2
+	default:
+		fmt.Fprintln(out, "anchor: in sync")
+		return 0
+	}
 }
 
 func (d *Daemon) pollCurrent(ctx context.Context) (string, error) {
@@ -161,40 +318,34 @@ func (d *Daemon) checkCanary(ctx context.Context, sha string) (bool, error) {
 	return false, nil // not listed (or empty file)
 }
 
-func (d *Daemon) fetchTree(ctx context.Context, sha string) (string, error) {
-	stagingDir := filepath.Join(d.cfg.Daemon.WorkingDir, "staging", sha)
-	if err := os.MkdirAll(stagingDir, 0755); err != nil {
-		return "", fmt.Errorf("create staging dir: %w", err)
+// downloadTree copies commits/<sha>/ into dir, verifies the node file and
+// writes the inventory. On error dir is removed.
+func (d *Daemon) downloadTree(ctx context.Context, sha, dir string) error {
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return fmt.Errorf("create %s: %w", dir, err)
 	}
 
 	prefix := fmt.Sprintf("commits/%s/", sha)
-	if err := d.s3.DownloadTree(ctx, prefix, stagingDir); err != nil {
-		os.RemoveAll(stagingDir)
-		return "", fmt.Errorf("download tree: %w", err)
+	if err := d.s3.DownloadTree(ctx, prefix, dir); err != nil {
+		os.RemoveAll(dir)
+		return fmt.Errorf("download tree: %w", err)
 	}
 
-	playbook := filepath.Join(stagingDir, "nodes", filepath.FromSlash(d.cfg.Daemon.Node)+".yml")
+	playbook := filepath.Join(dir, "nodes", filepath.FromSlash(d.cfg.Daemon.Node)+".yml")
 	if _, err := os.Stat(playbook); err != nil {
-		os.RemoveAll(stagingDir)
-		return "", fmt.Errorf("node playbook not found in tree: nodes/%s.yml", d.cfg.Daemon.Node)
+		os.RemoveAll(dir)
+		return fmt.Errorf("node playbook not found in tree: nodes/%s.yml", d.cfg.Daemon.Node)
 	}
 
 	// Write inventory file for Ansible host_vars discovery.
 	// A file inventory (vs inline "-i host,") lets Ansible resolve
 	// host_vars/<hostname>/ relative to inventory_dir (the tree root).
-	invPath := filepath.Join(stagingDir, "inventory")
+	invPath := filepath.Join(dir, "inventory")
 	if err := os.WriteFile(invPath, []byte(d.hostname+"\n"), 0644); err != nil {
-		os.RemoveAll(stagingDir)
-		return "", fmt.Errorf("write inventory: %w", err)
+		os.RemoveAll(dir)
+		return fmt.Errorf("write inventory: %w", err)
 	}
-
-	currentDir := filepath.Join(d.cfg.Daemon.WorkingDir, "current")
-	os.RemoveAll(currentDir)
-	if err := os.Rename(stagingDir, currentDir); err != nil {
-		os.RemoveAll(stagingDir)
-		return "", fmt.Errorf("activate tree: %w", err)
-	}
-	return currentDir, nil
+	return nil
 }
 
 func (d *Daemon) writeState(ctx context.Context, r state.Record) {

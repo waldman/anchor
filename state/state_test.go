@@ -96,3 +96,69 @@ func TestLocalStore_Write_BadDir(t *testing.T) {
 		t.Fatal("expected error writing to nonexistent dir, got nil")
 	}
 }
+
+func TestLocalStore_WritesTriggerAndChangedCount(t *testing.T) {
+	dir := t.TempDir()
+	changed := 2
+	r := Record{
+		Hostname: "web-01.example.com", Node: "home/production/web", SHA: "abc",
+		Status: "success", ApplyTime: time.Now().UTC(), DaemonVersion: "dev",
+		Trigger: "reconcile", ChangedCount: &changed,
+	}
+	if err := newLocalStore(dir).Write(context.Background(), r); err != nil {
+		t.Fatalf("Write failed: %v", err)
+	}
+	var got map[string]any
+	data, _ := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if got["trigger"] != "reconcile" {
+		t.Errorf("trigger = %v, want reconcile", got["trigger"])
+	}
+	if got["changed_count"] != float64(2) {
+		t.Errorf("changed_count = %v, want 2", got["changed_count"])
+	}
+}
+
+func TestLocalStore_OmitsTriggerAndChangedCountWhenUnset(t *testing.T) {
+	dir := t.TempDir()
+	r := Record{
+		Hostname: "web-01.example.com", Node: "home/production/web", SHA: "abc",
+		Status: "skipped", ApplyTime: time.Now().UTC(), DaemonVersion: "dev",
+	}
+	if err := newLocalStore(dir).Write(context.Background(), r); err != nil {
+		t.Fatalf("Write failed: %v", err)
+	}
+	var got map[string]any
+	data, _ := os.ReadFile(filepath.Join(dir, "state.json"))
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	if _, ok := got["trigger"]; ok {
+		t.Error("trigger should be omitted on skipped")
+	}
+	if _, ok := got["changed_count"]; ok {
+		t.Error("changed_count should be omitted when unknown")
+	}
+}
+
+func TestDynamoItem_TriggerAndChangedCount(t *testing.T) {
+	changed := 0
+	r := Record{Hostname: "h", Status: "success", ApplyTime: time.Now().UTC(), Trigger: "reconcile", ChangedCount: &changed}
+	item := dynamoItem(r, 15)
+	if _, ok := item["trigger"]; !ok {
+		t.Error("trigger attribute missing")
+	}
+	if _, ok := item["changed_count"]; !ok {
+		t.Error("changed_count attribute missing (0 must still be written)")
+	}
+
+	skipped := dynamoItem(Record{Hostname: "h", Status: "skipped", ApplyTime: time.Now().UTC()}, 15)
+	if _, ok := skipped["trigger"]; ok {
+		t.Error("trigger should be absent on skipped")
+	}
+	if _, ok := skipped["changed_count"]; ok {
+		t.Error("changed_count should be absent when unknown")
+	}
+}
