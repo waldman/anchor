@@ -119,14 +119,16 @@ No apply timeout in v1. Ansible manages its own timeouts via `ansible.cfg`
 
 ## Environment
 
-Ansible gets the daemon's environment, plus the AWS credentials configured in
-`anchor.toml`, so lookups in roles use the same identity as the daemon:
+Ansible gets the daemon's environment, plus the AWS region and credentials
+configured in `anchor.toml`, so lookups in roles use the same region and identity
+as the daemon:
 
 | `[aws]` in `anchor.toml` | Added to Ansible's environment |
 |---|---|
+| `region` | `AWS_DEFAULT_REGION`; a lookup that names a region still wins |
 | `access_key_id` and `secret_access_key` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` |
 | otherwise `profile` | `AWS_PROFILE` |
-| neither | nothing: Ansible finds the instance profile or `~/.aws` by itself |
+| neither keys nor profile | no credentials: Ansible finds the instance profile or `~/.aws` by itself |
 
 Never pass credentials as extra-vars: command arguments are visible to every user
 on the host.
