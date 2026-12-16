@@ -159,7 +159,7 @@ func TestAnsibleRunner_InjectsSecretPrefixWhenSet(t *testing.T) {
 	}
 }
 
-func TestAnsibleRunner_PassesConfiguredAWSCredentials(t *testing.T) {
+func TestAnsibleRunner_PassesConfiguredAWSSettings(t *testing.T) {
 	keys := config.AWSConfig{AccessKeyID: "AKIDEXAMPLE", SecretAccessKey: "example/secret"}
 	both := keys
 	both.Profile = "fleet"
@@ -167,28 +167,30 @@ func TestAnsibleRunner_PassesConfiguredAWSCredentials(t *testing.T) {
 		aws  config.AWSConfig
 		want string
 	}{
-		"keys":               {keys, "AKIDEXAMPLE|example/secret|"},
-		"profile":            {config.AWSConfig{Profile: "fleet"}, "||fleet"},
-		"keys win":           {both, "AKIDEXAMPLE|example/secret|"},
-		"nothing set":        {config.AWSConfig{}, "||"},
-		"key without secret": {config.AWSConfig{AccessKeyID: "AKIDEXAMPLE"}, "||"},
+		"keys":               {keys, "AKIDEXAMPLE|example/secret||us-east-1"},
+		"profile":            {config.AWSConfig{Profile: "fleet"}, "||fleet|us-east-1"},
+		"keys win":           {both, "AKIDEXAMPLE|example/secret||us-east-1"},
+		"nothing set":        {config.AWSConfig{}, "|||us-east-1"},
+		"key without secret": {config.AWSConfig{AccessKeyID: "AKIDEXAMPLE"}, "|||us-east-1"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			for _, v := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_PROFILE"} {
 				t.Setenv(v, "")
 			}
+			t.Setenv("AWS_DEFAULT_REGION", "eu-west-1") // anchor.toml wins
 			t.Setenv("ANCHOR_TEST_INHERITED", "yes")
 			dir := t.TempDir()
 			out, script := filepath.Join(dir, "out"), filepath.Join(dir, "env.sh")
 			body := `#!/bin/sh
-printf '%s' "$AWS_ACCESS_KEY_ID|$AWS_SECRET_ACCESS_KEY|$AWS_PROFILE" > ` + out + `
+printf '%s' "$AWS_ACCESS_KEY_ID|$AWS_SECRET_ACCESS_KEY|$AWS_PROFILE|$AWS_DEFAULT_REGION" > ` + out + `
 printf '%s' "$ANCHOR_TEST_INHERITED" > ` + out + `.inherited
 printf '%s' "$*" > ` + out + `.args
 `
 			if err := os.WriteFile(script, []byte(body), 0755); err != nil {
 				t.Fatal(err)
 			}
+			tc.aws.Region = "us-east-1"
 			r := New(&config.Config{Ansible: config.AnsibleConfig{PlaybookBin: script}, AWS: tc.aws})
 			if _, err := r.Apply(context.Background(), dir, "home/production/web", "host-01"); err != nil {
 				t.Fatalf("apply: %v", err)
@@ -201,7 +203,7 @@ printf '%s' "$*" > ` + out + `.args
 				return string(data)
 			}
 			if got := read(""); got != tc.want {
-				t.Errorf("key|secret|profile = %q, want %q", got, tc.want)
+				t.Errorf("key|secret|profile|region = %q, want %q", got, tc.want)
 			}
 			if read(".inherited") != "yes" {
 				t.Error("the daemon's own environment was not inherited")

@@ -54,17 +54,18 @@ func New(cfg *config.Config) Runner {
 	}
 }
 
-// awsEnv hands the credentials configured in anchor.toml to ansible-playbook,
-// with the same priority as config.BuildAWSConfig. They go in the environment
-// because command arguments are visible to every user on the host.
+// awsEnv hands the region and credentials configured in anchor.toml to
+// ansible-playbook, with the same priority as config.BuildAWSConfig. They go in
+// the environment because command arguments are visible to every user on the host.
 func awsEnv(c config.AWSConfig) []string {
+	env := []string{"AWS_DEFAULT_REGION=" + c.Region}
 	if c.AccessKeyID != "" && c.SecretAccessKey != "" {
-		return []string{"AWS_ACCESS_KEY_ID=" + c.AccessKeyID, "AWS_SECRET_ACCESS_KEY=" + c.SecretAccessKey}
+		return append(env, "AWS_ACCESS_KEY_ID="+c.AccessKeyID, "AWS_SECRET_ACCESS_KEY="+c.SecretAccessKey)
 	}
 	if c.Profile != "" {
-		return []string{"AWS_PROFILE=" + c.Profile}
+		return append(env, "AWS_PROFILE="+c.Profile)
 	}
-	return nil
+	return env
 }
 
 func (r *ansibleRunner) Apply(ctx context.Context, treeDir, node, _ string) (Result, error) {
