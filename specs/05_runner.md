@@ -63,7 +63,7 @@ roles_path = roles:playbooks
 host_key_checking = False
 ```
 
-The runner does not set `ANSIBLE_ROLES_PATH` or other env vars — the tree's
+The runner does not set `ANSIBLE_ROLES_PATH` or other Ansible env vars — the tree's
 `ansible.cfg` is the authoritative configuration.
 
 ## Output Handling
@@ -95,7 +95,7 @@ Failure is still decided by the exit code alone; `failed=N` is not recorded
 If no recap line is found (for example the tree's `ansible.cfg` selects a
 stdout callback that prints none, such as `json`), `changed_count` is
 **unknown**: omitted from state, and a warning is logged. The runner does not
-override the tree's callback (it injects no environment variables).
+override the tree's callback.
 
 A `reconcile` run with `changed_count > 0` is **drift**: the host had diverged
 from `last_sha` and the run corrected it. The daemon logs it at `warn` level.
@@ -119,10 +119,17 @@ No apply timeout in v1. Ansible manages its own timeouts via `ansible.cfg`
 
 ## Environment
 
-The runner inherits the daemon process environment. No additional environment
-variables are injected beyond what the daemon already has. AWS credentials (for
-Ansible lookups against Secrets Manager / Parameter Store) are available via the
-same credential chain the daemon uses.
+Ansible gets the daemon's environment, plus the AWS credentials configured in
+`anchor.toml`, so lookups in roles use the same identity as the daemon:
+
+| `[aws]` in `anchor.toml` | Added to Ansible's environment |
+|---|---|
+| `access_key_id` and `secret_access_key` | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` |
+| otherwise `profile` | `AWS_PROFILE` |
+| neither | nothing: Ansible finds the instance profile or `~/.aws` by itself |
+
+Never pass credentials as extra-vars: command arguments are visible to every user
+on the host.
 
 Secret retrieval itself happens inside Ansible via the `amazon.aws.aws_secret`
 lookup plugin — see spec 08 for the convention.
