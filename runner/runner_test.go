@@ -159,6 +159,60 @@ func TestAnsibleRunner_InjectsSecretPrefixWhenSet(t *testing.T) {
 	}
 }
 
+func TestAnsibleRunner_PassesConfiguredAWSCredentials(t *testing.T) {
+	keys := config.AWSConfig{AccessKeyID: "AKIDEXAMPLE", SecretAccessKey: "example/secret"}
+	both := keys
+	both.Profile = "fleet"
+	cases := map[string]struct {
+		aws  config.AWSConfig
+		want string
+	}{
+		"keys":               {keys, "AKIDEXAMPLE|example/secret|"},
+		"profile":            {config.AWSConfig{Profile: "fleet"}, "||fleet"},
+		"keys win":           {both, "AKIDEXAMPLE|example/secret|"},
+		"nothing set":        {config.AWSConfig{}, "||"},
+		"key without secret": {config.AWSConfig{AccessKeyID: "AKIDEXAMPLE"}, "||"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			for _, v := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_PROFILE"} {
+				t.Setenv(v, "")
+			}
+			t.Setenv("ANCHOR_TEST_INHERITED", "yes")
+			dir := t.TempDir()
+			out, script := filepath.Join(dir, "out"), filepath.Join(dir, "env.sh")
+			body := `#!/bin/sh
+printf '%s' "$AWS_ACCESS_KEY_ID|$AWS_SECRET_ACCESS_KEY|$AWS_PROFILE" > ` + out + `
+printf '%s' "$ANCHOR_TEST_INHERITED" > ` + out + `.inherited
+printf '%s' "$*" > ` + out + `.args
+`
+			if err := os.WriteFile(script, []byte(body), 0755); err != nil {
+				t.Fatal(err)
+			}
+			r := New(&config.Config{Ansible: config.AnsibleConfig{PlaybookBin: script}, AWS: tc.aws})
+			if _, err := r.Apply(context.Background(), dir, "home/production/web", "host-01"); err != nil {
+				t.Fatalf("apply: %v", err)
+			}
+			read := func(suffix string) string {
+				data, err := os.ReadFile(out + suffix)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return string(data)
+			}
+			if got := read(""); got != tc.want {
+				t.Errorf("key|secret|profile = %q, want %q", got, tc.want)
+			}
+			if read(".inherited") != "yes" {
+				t.Error("the daemon's own environment was not inherited")
+			}
+			if strings.Contains(read(".args"), "example/secret") {
+				t.Error("the secret key must never be a command argument")
+			}
+		})
+	}
+}
+
 // ── recap parsing ────────────────────────────────────────────────────────────
 
 const recapChanged = `PLAY [web] *********************************************************
