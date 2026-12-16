@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -38,6 +39,7 @@ type ansibleRunner struct {
 	secretPrefix string
 	stateTable   string
 	awsRegion    string
+	awsEnv       []string
 }
 
 // New builds a Runner. The extra-vars it passes to ansible-playbook come from
@@ -48,7 +50,21 @@ func New(cfg *config.Config) Runner {
 		secretPrefix: cfg.Secrets.Prefix,
 		stateTable:   cfg.State.DynamoDBTable,
 		awsRegion:    cfg.AWS.Region,
+		awsEnv:       awsEnv(cfg.AWS),
 	}
+}
+
+// awsEnv hands the credentials configured in anchor.toml to ansible-playbook,
+// with the same priority as config.BuildAWSConfig. They go in the environment
+// because command arguments are visible to every user on the host.
+func awsEnv(c config.AWSConfig) []string {
+	if c.AccessKeyID != "" && c.SecretAccessKey != "" {
+		return []string{"AWS_ACCESS_KEY_ID=" + c.AccessKeyID, "AWS_SECRET_ACCESS_KEY=" + c.SecretAccessKey}
+	}
+	if c.Profile != "" {
+		return []string{"AWS_PROFILE=" + c.Profile}
+	}
+	return nil
 }
 
 func (r *ansibleRunner) Apply(ctx context.Context, treeDir, node, _ string) (Result, error) {
@@ -79,6 +95,7 @@ func (r *ansibleRunner) run(ctx context.Context, treeDir, node string, extraArgs
 
 	cmd := exec.CommandContext(ctx, r.playbookBin, args...)
 	cmd.Dir = treeDir
+	cmd.Env = append(os.Environ(), r.awsEnv...)
 
 	var captured bytes.Buffer
 	var w io.Writer = &captured

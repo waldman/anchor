@@ -154,6 +154,9 @@ Anchor uses the standard AWS credential chain by default (IAM instance profile â
 environment variables â†’ `~/.aws/credentials`). For non-AWS environments, set
 `access_key_id` + `secret_access_key` or `profile` in `[aws]`.
 
+Ansible runs with the same credentials, so AWS lookups in roles work without
+further setup.
+
 ---
 
 ## S3 layout

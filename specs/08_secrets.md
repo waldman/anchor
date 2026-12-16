@@ -15,8 +15,8 @@ Non-goals:
 - No prefetch, cache, or on-disk secrets tree.
 - No first-class "secret" object in anchor's data model.
 
-The runner's existing contract (spec 05) — Ansible inherits the daemon's AWS
-credentials via the ambient credential chain — is what makes this work.
+The runner's contract (spec 05) — Ansible runs with the daemon's AWS
+credentials — is what makes this work.
 
 ## Daemon Contribution
 
