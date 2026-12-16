@@ -58,6 +58,12 @@ curl -fsSL https://raw.githubusercontent.com/waldman/anchor/master/install.sh | 
 
 Or download a binary directly from [releases](https://github.com/waldman/anchor/releases).
 
+The installer also brings what Anchor needs, if missing: Ansible and `boto3`
+from the distro's packages (`apt` or `dnf`, enabling EPEL if `boto3` needs it), and the
+[`waldman.anchor`](https://github.com/waldman/ansible-collection-anchor)
+collection. It never replaces an Ansible you already have. Other collections your
+roles use are yours to install. See [`specs/11_install.md`](specs/11_install.md).
+
 See [install.sh options](#installsh-options) for the full reference.
 
 ---
@@ -315,7 +321,8 @@ string keys.
 
 The daemon's IAM identity needs `secretsmanager:GetSecretValue` on
 `arn:aws:secretsmanager:<region>:<account>:secret:<prefix>/*`. The
-`amazon.aws` Ansible collection and `boto3` must be present on the target.
+`amazon.aws` Ansible collection must be present on the target; `install.sh` does
+not install it.
 
 See [`specs/08_secrets.md`](specs/08_secrets.md) for the full contract:
 naming, JSON schema discipline, `no_log` requirement, override escape hatch,
