@@ -173,7 +173,8 @@ is a consumer-tree concern (list it in `requirements.yml` and install via
 concern.
 
 `boto3` is a transitive Python dependency of the collection and must be
-importable by the Python interpreter Ansible uses.
+importable by the Python interpreter Ansible uses. `install.sh` installs it from
+the distro's packages (`11_install.md`).
 
 ## Related Specs
 
