@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # install.sh — Anchor installer
 #
+# Also installs what Anchor needs when missing: Ansible and boto3 (apt or dnf),
+# and the waldman.anchor collection. See specs/11_install.md.
+#
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/waldman/anchor/master/install.sh | bash -s -- [OPTIONS]
 #   ./install.sh [OPTIONS]
@@ -41,6 +44,11 @@ CONFIG_FILE="$CONFIG_DIR/anchor.toml"
 STATE_DIR="/var/lib/anchor"
 SERVICE_FILE="/etc/systemd/system/anchor.service"
 REPO="waldman/anchor"
+
+COLLECTION_REPO="waldman/ansible-collection-anchor"
+COLLECTION_VERSION="0.1.0"
+COLLECTION_DIR="/usr/share/ansible/collections"
+MIN_ANSIBLE="2.14"
 
 TMP=""
 trap '[[ -n "$TMP" ]] && rm -rf "$TMP"' EXIT
@@ -107,6 +115,52 @@ detect_platform() {
   esac
 
   echo "${os}_${arch}"
+}
+
+# ── Ansible ───────────────────────────────────────────────────────────────────
+
+# Package managers read /dev/null: with "curl | bash", stdin is this script.
+install_ansible() {
+  local missing=()
+  command -v ansible-playbook >/dev/null || missing+=(ansible-core)
+  python3 -c 'import boto3' 2>/dev/null || missing+=(python3-boto3)
+
+  if [[ ${#missing[@]} -gt 0 ]]; then
+    if command -v apt-get >/dev/null; then
+      info "Installing ${missing[*]}..."
+      apt-get update -qq </dev/null
+      DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "${missing[@]}" </dev/null
+    elif command -v dnf >/dev/null; then
+      if [[ "${missing[*]}" == *python3-boto3* ]] && ! dnf list -q python3-boto3 </dev/null &>/dev/null; then
+        info "Enabling EPEL, which provides python3-boto3..."
+        dnf install -y -q epel-release </dev/null
+      fi
+      info "Installing ${missing[*]}..."
+      dnf install -y -q "${missing[@]}" </dev/null
+    else
+      warn "No apt or dnf here. Install these yourself: ${missing[*]}"
+    fi
+  fi
+
+  command -v ansible-playbook >/dev/null || return 0
+  local version
+  version=$(ansible-playbook --version </dev/null | sed -n '1s/.*core \([0-9.]*\).*/\1/p')
+  if [[ "$(printf '%s\n' "$MIN_ANSIBLE" "$version" | sort -V | head -n 1)" != "$MIN_ANSIBLE" ]]; then
+    warn "Ansible ${version:-(unknown version)} is too old for the waldman.anchor collection, which needs $MIN_ANSIBLE or newer"
+  fi
+}
+
+install_collection() {
+  if ! command -v ansible-galaxy >/dev/null; then
+    warn "Ansible is missing, so the waldman.anchor collection was not installed. Install Ansible and run this again"
+    return 0
+  fi
+
+  mkdir "$TMP/collection"
+  curl -fsSL "https://github.com/${COLLECTION_REPO}/archive/refs/tags/v${COLLECTION_VERSION}.tar.gz" \
+    | tar -xz -C "$TMP/collection" --strip-components=1
+  ansible-galaxy collection install "$TMP/collection" --force -p "$COLLECTION_DIR" </dev/null >/dev/null
+  info "Installed the waldman.anchor collection v${COLLECTION_VERSION} to $COLLECTION_DIR"
 }
 
 # ── Binary installation ───────────────────────────────────────────────────────
@@ -219,8 +273,10 @@ EOF
 
 PLATFORM=$(detect_platform)
 
+install_ansible
 install_binary "$PLATFORM"
 write_config
+install_collection
 
 if [[ "$SETUP_SYSTEMD" == true ]]; then
   [[ $EUID -ne 0 ]] && error "--setup-systemd requires root"

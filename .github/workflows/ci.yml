@@ -21,3 +21,14 @@ jobs:
 
       - name: Build
         run: CGO_ENABLED=0 go build -o /dev/null ./cmd/daemon/
+
+  install:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:24.04", "almalinux:9"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run install.sh on a clean system
+        run: docker run --rm -v "$PWD:/src:ro" "${{ matrix.image }}" bash /src/test/install.sh
