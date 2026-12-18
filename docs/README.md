@@ -13,8 +13,8 @@ Ansible everywhere, with S3 as the control plane.
 ## When to use
 
 **Fit:**
-- Small-to-medium fleets (1–50 machines) where Ansible is already the config-management
-  language.
+- Fleets of any size, from a single machine to hundreds of thousands, where Ansible is
+  already the config-management language.
 - Machines that must be self-reliant — can apply config even when the operator's
   laptop is offline.
 - Environments where firewall rules make inbound push difficult (home lab, behind
@@ -22,7 +22,7 @@ Ansible everywhere, with S3 as the control plane.
 - Situations where a full CM platform (Puppet, Chef, Salt) is overkill.
 
 **Poor fit:**
-- Large fleets needing real-time convergence feedback (use Salt or AWX instead).
+- Fleets needing real-time convergence feedback (use Salt or AWX instead).
 - Machines without outbound S3 access.
 - Teams that need Windows support (Anchor is Linux-only, Ansible constraint).
 
