@@ -10,6 +10,9 @@ DSL. No lock-in.
 anchor -config /etc/anchor/anchor.toml
 ```
 
+**Documentation:** [`docs/`](docs/README.md): design, AWS setup, operations,
+cluster members, secrets.
+
 ---
 
 ## How it works
