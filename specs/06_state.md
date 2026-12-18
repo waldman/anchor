@@ -27,7 +27,8 @@
     "ip":      {"default": "10.0.1.15",   "eth0": "10.0.1.15"},
     "prefix":  {"default": 24,            "eth0": 24},
     "network": {"default": "10.0.1.0/24", "eth0": "10.0.1.0/24"}
-  }
+  },
+  "public_key": "base64 of the 32-byte X25519 public key"
 }
 ```
 
@@ -61,6 +62,7 @@ Table size equals fleet size, permanently.
 | `daemon_version` | String | semver |
 | `error` | String | empty unless `status=failed` |
 | `networking` | Map | `ip` / `prefix` / `network` maps keyed by interface name plus `default` (see `10_networking.md`). Absent when collection failed or nothing was found |
+| `public_key` | String | The host's X25519 public key, base64 (see `12_host_key.md`). Absent only from older daemons |
 | `ttl` | Number | Unix timestamp — `apply_time + ttl_days * 86400` |
 
 ### TTL
@@ -80,7 +82,7 @@ If a machine is decommissioned and stops writing, its record auto-purges after
 - **Skipped:** write `status=skipped`, `sha=<candidate sha>`, `duration_s=0`
 
 Every record, whatever its status, carries `networking`, collected fresh just
-before the write (`10_networking.md`).
+before the write (`10_networking.md`), and `public_key` (`12_host_key.md`).
 
 `<sha run>` is the new sha for `trigger=sha_change` and `last_sha` for
 `trigger=reconcile`.

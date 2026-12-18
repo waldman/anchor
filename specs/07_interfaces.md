@@ -63,6 +63,7 @@ type StateRecord struct {
     DaemonVersion string
     Error         string
     Networking    *Networking   // nil when collection failed or found nothing
+    PublicKey     string        // base64 X25519 public key (spec 12)
 }
 
 type Networking struct {
@@ -99,6 +100,7 @@ type Config struct {
     Ansible AnsibleConfig
     AWS     AWSConfig
     State   StateConfig
+    Facts   FactsConfig
     Log     LogConfig
 }
 
@@ -125,6 +127,10 @@ type AWSConfig struct {
 type StateConfig struct {
     DynamoDBTable string
     TTLDays       int
+}
+
+type FactsConfig struct {
+    DynamoDBTable string   // optional; passed through as anchor_facts_table
 }
 
 type LogConfig struct {

@@ -64,6 +64,10 @@ IPv4 addresses per interface. Clustered roles read the members of a node through
 an index on the state table, via a separate Ansible collection
 (`10_networking.md`). Reads cost the size of the cluster, never of the fleet.
 
+**Hand values between hosts, encrypted per reader.** Every host has a key pair
+and publishes its public key in its record. A host saving a value encrypts one
+copy per reading host, through the same collection (`12_host_key.md`).
+
 **Canary via hostname list.** Per-node `canary.txt` — one hostname per line.
 Absent = everyone gets it. Present = listed hosts only. Empty = no one gets it.
 
