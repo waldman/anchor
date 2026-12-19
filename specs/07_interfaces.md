@@ -100,7 +100,6 @@ type Config struct {
     Ansible AnsibleConfig
     AWS     AWSConfig
     State   StateConfig
-    Facts   FactsConfig
     Log     LogConfig
 }
 
@@ -127,10 +126,6 @@ type AWSConfig struct {
 type StateConfig struct {
     DynamoDBTable string
     TTLDays       int
-}
-
-type FactsConfig struct {
-    DynamoDBTable string   // optional; passed through as anchor_facts_table
 }
 
 type LogConfig struct {

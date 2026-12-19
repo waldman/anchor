@@ -41,11 +41,6 @@ ttl_days       = 15               # optional — default: 15
 # ansible-playbook extra-var. See 08_secrets.md.
 prefix = "anchor"
 
-[facts]
-# Optional. When set, the daemon injects `anchor_facts_table` as an
-# ansible-playbook extra-var. See 12_host_key.md.
-dynamodb_table = "fleet-facts"
-
 [log]
 level  = "info"    # optional — debug / info / warn / error. Default: info
 format = "json"    # optional — json / text. Default: json
@@ -101,15 +96,6 @@ format = "json"    # optional — json / text. Default: json
 `install.sh --secret-prefix <prefix>` writes this section; without the flag the
 installer omits it.
 
-### `[facts]`
-
-| Field | Type | Required | Default | Notes |
-|---|---|---|---|---|
-| `dynamodb_table` | string | no | `""` | Passed to Ansible as the `anchor_facts_table` extra-var. Absent = extra-var not injected. See 12_host_key.md. |
-
-`install.sh --facts-table <name>` writes this section; without the flag the
-installer omits it.
-
 ### `[log]`
 
 | Field | Type | Required | Default | Notes |
@@ -131,5 +117,4 @@ Fatal error on any missing required field. No silent defaults for required field
 `[daemon].reconcile` absent means `true`; only an explicit `false` disables it.
 
 `[secrets].prefix` is optional and has no validation — an empty value simply
-disables extra-var injection for the prefix. `[facts].dynamodb_table` works the
-same way.
+disables extra-var injection for the prefix.

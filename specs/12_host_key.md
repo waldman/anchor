@@ -26,8 +26,13 @@ has its own spec, including the facts table's layout.
 
 ### When it is created
 
-**On daemon start, if the key file is missing.** The daemon then logs, at
-`info`, that it created a key, with its fingerprint (below).
+**On daemon start, if the key file is missing.** Every host has one; there is
+no setting to turn this off, so every host in the fleet can read values saved
+for it.
+
+On every start the daemon logs one line at `info` with the key path, its
+fingerprint (below), the facts table name (below) and whether the key was just
+created.
 
 - **Present and valid:** used as-is. The daemon never replaces it.
 - **Present but unreadable or invalid:** fatal startup error. The daemon does not
@@ -51,13 +56,14 @@ The key is created by the daemon, not by `install.sh`:
 
 | Property | Value |
 |---|---|
-| Path | `<working_dir>/host.key` (default `/var/lib/anchor/host.key`) |
+| Path | `/etc/anchor/host.key`, fixed |
 | Mode | `0600`, owned by the user the daemon runs as |
 | Content | X25519 private key, PKCS#8, PEM (`-----BEGIN PRIVATE KEY-----`) |
 
-The daemon only ever writes under `working_dir`, so the key lives there and not
-next to `anchor.toml`. Deleting `working_dir` to force a fresh download also
-replaces the key, which heals as above.
+The key is the host's identity, so it lives next to `anchor.toml`, like an SSH
+host key or a Puppet agent's private key, and not in `working_dir`, which holds
+downloaded trees and is safe to delete. The daemon creates `/etc/anchor` if it
+is missing.
 
 The daemon never rotates the key. Rotating = deleting the file and restarting
 the daemon.
@@ -87,22 +93,19 @@ a later one (see the collection spec).
 
 | Var | Present when | Value |
 |---|---|---|
-| `anchor_host_key` | the key file exists | absolute path of the key file |
-| `anchor_facts_table` | `[facts].dynamodb_table` is set | verbatim |
+| `anchor_host_key` | the key file exists (every run but a `--dry` on a host without one) | `/etc/anchor/host.key` |
+| `anchor_facts_table` | always | `[state].dynamodb_table` + `-facts` |
 
-The daemon passes both without reading or validating anything beyond the key
-file itself, like `anchor_secret_prefix` (spec 08).
+## Facts Table Name
 
-## Configuration
+The facts table's name is derived from the state table's: `fleet-state` gives
+`fleet-state-facts`. There is no setting for it. Every host that writes to the
+same state table therefore agrees on the facts table, with nothing to configure
+per host.
 
-```toml
-[facts]
-dynamodb_table = "fleet-facts"   # optional — the table the collection saves values in
-```
-
-Absent = no `anchor_facts_table` extra-var. The daemon never calls this table.
-`install.sh --facts-table <name>` writes the section; without the flag the
-installer omits it.
+The daemon never calls the facts table; only the collection does. A fleet that
+saves no values does not need to create it. A fleet that does, but has not
+created it, gets an AWS error naming the table on the first save or read.
 
 The facts table is separate from the state table because their keys differ: the
 state table holds one item per host, keyed by `hostname`; the facts table holds
@@ -136,9 +139,10 @@ identity shared by the fleet, every host is trusted equally.
 
 ## Compatibility
 
-Additive. Records from older daemons have no `public_key`; such hosts are not
-readers until their daemon is upgraded. The key file is new and nothing else
-reads `working_dir/host.key`.
+Additive. No configuration changes. Records from older daemons have no
+`public_key`; such hosts are not readers until their daemon is upgraded. The
+first start of an upgraded daemon creates the key. The key file is new and
+nothing else reads `/etc/anchor/host.key`.
 
 ## Scale
 
