@@ -237,3 +237,47 @@ func TestDynamoItem_Networking(t *testing.T) {
 		t.Error("networking should be absent when nil")
 	}
 }
+
+// ── public key (spec 12) ─────────────────────────────────────────────────────
+
+const testPublicKey = "q3V0bXlwdWJsaWNrZXlpc3RoaXJ0eXR3b2J5dGVzIT0="
+
+func TestLocalStore_WritesPublicKey(t *testing.T) {
+	dir := t.TempDir()
+	r := Record{Hostname: "h", Status: "success", ApplyTime: time.Now().UTC(), PublicKey: testPublicKey}
+	if err := newLocalStore(dir).Write(context.Background(), r); err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	data, _ := os.ReadFile(filepath.Join(dir, "state.json"))
+	json.Unmarshal(data, &got)
+	if got["public_key"] != testPublicKey {
+		t.Errorf("public_key = %v, want %q", got["public_key"], testPublicKey)
+	}
+}
+
+func TestLocalStore_OmitsPublicKeyWhenEmpty(t *testing.T) {
+	dir := t.TempDir()
+	if err := newLocalStore(dir).Write(context.Background(), Record{Hostname: "h", ApplyTime: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	data, _ := os.ReadFile(filepath.Join(dir, "state.json"))
+	json.Unmarshal(data, &got)
+	if _, ok := got["public_key"]; ok {
+		t.Error("public_key should be omitted when empty")
+	}
+}
+
+func TestDynamoItem_PublicKey(t *testing.T) {
+	item := dynamoItem(Record{Hostname: "h", Status: "success", ApplyTime: time.Now().UTC(), PublicKey: testPublicKey}, 15)
+	s, ok := item["public_key"].(*types.AttributeValueMemberS)
+	if !ok || s.Value != testPublicKey {
+		t.Errorf("public_key = %#v, want the string %q", item["public_key"], testPublicKey)
+	}
+
+	none := dynamoItem(Record{Hostname: "h", Status: "success", ApplyTime: time.Now().UTC()}, 15)
+	if _, ok := none["public_key"]; ok {
+		t.Error("public_key should be absent when empty")
+	}
+}
