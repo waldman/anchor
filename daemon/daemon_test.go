@@ -116,6 +116,7 @@ var testNetworking = &state.Networking{
 
 const testNode = "home/production/web"
 const testSHA = "abc1234def5678"
+const testPublicKey = "q3V0bXlwdWJsaWNrZXlpc3RoaXJ0eXR3b2J5dGVzIT0="
 
 // newTestDaemon builds a daemon with reconcile disabled (pre-reconcile behaviour).
 func newTestDaemon(t *testing.T, s3c *mockS3, r runner.Runner, store *mockStore) *Daemon {
@@ -134,7 +135,7 @@ func newDaemon(t *testing.T, s3c *mockS3, r runner.Runner, store *mockStore, wor
 		},
 		Ansible: config.AnsibleConfig{PlaybookBin: "ansible-playbook"},
 	}
-	d, err := New(cfg, s3c, r, store, &mockInspector{n: testNetworking})
+	d, err := New(cfg, s3c, r, store, &mockInspector{n: testNetworking}, testPublicKey)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -874,7 +875,7 @@ func TestShutdown_InFlightRunFinishesAndIsRecorded(t *testing.T) {
 			cfg := &config.Config{Daemon: config.DaemonConfig{
 				Node: testNode, PollInterval: time.Minute, WorkingDir: t.TempDir(), Reconcile: true,
 			}}
-			d, err := New(cfg, s3WithTree(testSHA, testNode, nil), r, store, &mockInspector{})
+			d, err := New(cfg, s3WithTree(testSHA, testNode, nil), r, store, &mockInspector{}, testPublicKey)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -962,5 +963,50 @@ func TestNetworking_InspectError_RecordWrittenWithout(t *testing.T) {
 	}
 	if d.lastSHA != testSHA {
 		t.Errorf("lastSHA = %q; the run must still promote", d.lastSHA)
+	}
+}
+
+// ── public key (spec 12) ──────────────────────────────────────────────────────
+
+func TestPublicKey_OnEveryRecord(t *testing.T) {
+	canaryKey := fmt.Sprintf("commits/%s/canary/%s.txt", testSHA, testNode)
+	cases := map[string]struct {
+		s3c    *mockS3
+		runner *mockRunner
+		status string
+	}{
+		"success": {s3WithTree(testSHA, testNode, nil), &mockRunner{}, "success"},
+		"failed":  {s3WithTree(testSHA, testNode, nil), &mockRunner{err: fmt.Errorf("boom")}, "failed"},
+		"skipped": {s3WithTree(testSHA, testNode, map[string][]byte{canaryKey: []byte("")}), &mockRunner{}, "skipped"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			store := &mockStore{}
+			d := newTestDaemon(t, tc.s3c, tc.runner, store)
+
+			d.runOnce(context.Background())
+
+			if len(store.records) != 1 || store.records[0].Status != tc.status {
+				t.Fatalf("records = %+v, want one %s", store.records, tc.status)
+			}
+			if store.records[0].PublicKey != testPublicKey {
+				t.Errorf("public_key = %q, want %q", store.records[0].PublicKey, testPublicKey)
+			}
+		})
+	}
+}
+
+func TestPublicKey_OnReconcileRecord(t *testing.T) {
+	store := &mockStore{}
+	d := newDaemon(t, s3WithTree(testSHA, testNode, nil), &mockRunner{}, store, t.TempDir(), true)
+
+	d.runOnce(context.Background()) // sha_change
+	d.runOnce(context.Background()) // reconcile
+
+	if len(store.records) != 2 {
+		t.Fatalf("records = %d, want 2", len(store.records))
+	}
+	if store.records[1].Trigger != "reconcile" || store.records[1].PublicKey != testPublicKey {
+		t.Errorf("reconcile record = %+v, want trigger=reconcile with the public key", store.records[1])
 	}
 }

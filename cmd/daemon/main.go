@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/waldman/anchor/config"
 	"github.com/waldman/anchor/daemon"
+	"github.com/waldman/anchor/hostkey"
 	"github.com/waldman/anchor/netinfo"
 	"github.com/waldman/anchor/runner"
 	anchors3 "github.com/waldman/anchor/s3"
@@ -55,11 +57,21 @@ func main() {
 		os.Exit(1)
 	}
 
+	key, err := loadHostKey(cfg, *dry)
+	if err != nil {
+		slog.Error("host key", "path", hostkey.DefaultPath, "error", err)
+		os.Exit(1)
+	}
+	keyPath, publicKey := "", ""
+	if key != nil {
+		keyPath, publicKey = hostkey.DefaultPath, key.PublicKey()
+	}
+
 	s3client := anchors3.New(awscfg, cfg)
 	store := state.NewCompositeStore(awscfg, cfg, cfg.Daemon.WorkingDir)
-	r := runner.New(cfg)
+	r := runner.New(cfg, keyPath)
 
-	d, err := daemon.New(cfg, s3client, r, store, netinfo.NewInspector())
+	d, err := daemon.New(cfg, s3client, r, store, netinfo.NewInspector(), publicKey)
 	if err != nil {
 		slog.Error("failed to create daemon", "error", err)
 		os.Exit(1)
@@ -76,6 +88,30 @@ func main() {
 			os.Exit(1)
 		}
 	}
+}
+
+// loadHostKey loads the host key, creating it when missing; --dry never
+// creates one and runs without it. It logs one line either way
+// (specs/12_host_key.md).
+func loadHostKey(cfg *config.Config, dry bool) (*hostkey.Key, error) {
+	if dry {
+		key, err := hostkey.Load(hostkey.DefaultPath)
+		if errors.Is(err, os.ErrNotExist) {
+			slog.Info("host key", "path", hostkey.DefaultPath, "fingerprint", "none (--dry does not create one)", "facts_table", cfg.FactsTable())
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		slog.Info("host key", "path", hostkey.DefaultPath, "fingerprint", key.Fingerprint(), "created", false, "facts_table", cfg.FactsTable())
+		return key, nil
+	}
+	key, created, err := hostkey.LoadOrCreate(hostkey.DefaultPath)
+	if err != nil {
+		return nil, err
+	}
+	slog.Info("host key", "path", hostkey.DefaultPath, "fingerprint", key.Fingerprint(), "created", created, "facts_table", cfg.FactsTable())
+	return key, nil
 }
 
 func setupLogging(cfg *config.Config, out *os.File) {
