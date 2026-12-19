@@ -136,7 +136,7 @@ in this spec only ever gain siblings; existing ones do not change meaning.
 
 ## Relation to Fact Hand-off
 
-A later spec covers hand-off (one host publishes a value, often secret, that
-others consume; e.g. a Kafka `cluster_id`). It will use separate storage
-(Secrets Manager) and the same naming of scopes by node path. Nothing in this
-spec writes outside the host's own record.
+Hand-off (one host publishes a value, often secret, that others consume; e.g. a
+Kafka `cluster_id`) is `12_host_key.md`. It uses the same membership by node
+path, and its own table. Nothing in this spec writes outside the host's own
+record.

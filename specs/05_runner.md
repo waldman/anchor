@@ -17,6 +17,8 @@ ansible-playbook \
   -e anchor_state_table=<table> \
   -e anchor_aws_region=<region> \
   [-e anchor_secret_prefix=<prefix>] \
+  [-e anchor_host_key=<path>] \
+  -e anchor_facts_table=<table>-facts \
   nodes/<node>.yml
 ```
 
@@ -36,6 +38,8 @@ Check mode adds `--check --diff` to the same invocation; nothing else differs.
 | `anchor_state_table` | always | `[state].dynamodb_table` — where the `anchor_hosts` lookup reads (`10_networking.md`) |
 | `anchor_aws_region` | always | `[aws].region` — the region of that table |
 | `anchor_secret_prefix` | `[secrets].prefix` is set | Verbatim from `[secrets].prefix` |
+| `anchor_host_key` | the host key file exists (every run but a `--dry` on a host without one) | `/etc/anchor/host.key`, the host's private key (`12_host_key.md`) |
+| `anchor_facts_table` | always | `[state].dynamodb_table` + `-facts` — where the `anchor_facts` module and lookup save and read (`12_host_key.md`) |
 
 `anchor_node` is exposed to Ansible so playbooks and roles can self-reference
 the machine's node identity (naming, tagging, deriving secret paths). See

@@ -63,6 +63,7 @@ type StateRecord struct {
     DaemonVersion string
     Error         string
     Networking    *Networking   // nil when collection failed or found nothing
+    PublicKey     string        // base64 X25519 public key (spec 12)
 }
 
 type Networking struct {
