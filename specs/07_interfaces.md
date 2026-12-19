@@ -139,12 +139,13 @@ type LogConfig struct {
 `main.go` builds concrete implementations and wires them together:
 
 ```go
+key, _, _ := hostkey.LoadOrCreate(hostkey.DefaultPath) // spec 12; --dry uses Load
 s3Client  := s3.NewAWSClient(cfg)
-runner    := runner.NewAnsibleRunner(cfg)
+runner    := runner.NewAnsibleRunner(cfg, hostkey.DefaultPath)
 store     := state.NewCompositeStore(cfg)   // local + DynamoDB
 inspector := netinfo.NewInspector()
 
-daemon := daemon.New(cfg, s3Client, runner, store, inspector)
+daemon := daemon.New(cfg, s3Client, runner, store, inspector, key.PublicKey())
 daemon.Run(ctx)
 ```
 

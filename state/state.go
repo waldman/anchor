@@ -34,6 +34,7 @@ type Record struct {
 	Trigger       string      // "sha_change" / "reconcile"; empty for "skipped"
 	ChangedCount  *int        // nil for "skipped" or when the recap could not be read
 	Networking    *Networking // nil when collection failed or found nothing
+	PublicKey     string      // base64 X25519 public key (specs/12_host_key.md)
 }
 
 // Networking is the host's published IPv4 networking (specs/10_networking.md):
@@ -89,6 +90,7 @@ type jsonRecord struct {
 	Trigger       string      `json:"trigger,omitempty"`
 	ChangedCount  *int        `json:"changed_count,omitempty"`
 	Networking    *Networking `json:"networking,omitempty"`
+	PublicKey     string      `json:"public_key,omitempty"`
 }
 
 func (s *localStore) Write(_ context.Context, r Record) error {
@@ -104,6 +106,7 @@ func (s *localStore) Write(_ context.Context, r Record) error {
 		Trigger:       r.Trigger,
 		ChangedCount:  r.ChangedCount,
 		Networking:    r.Networking,
+		PublicKey:     r.PublicKey,
 	}, "", "  ")
 	if err != nil {
 		return fmt.Errorf("marshal state: %w", err)
@@ -140,8 +143,8 @@ func (s *dynamoStore) Write(ctx context.Context, r Record) error {
 	return nil
 }
 
-// dynamoItem builds the DynamoDB item for r. trigger, changed_count and
-// networking are written only when set (see specs/06_state.md).
+// dynamoItem builds the DynamoDB item for r. trigger, changed_count,
+// networking and public_key are written only when set (see specs/06_state.md).
 func dynamoItem(r Record, ttlDays int) map[string]types.AttributeValue {
 	ttl := r.ApplyTime.Add(time.Duration(ttlDays) * 24 * time.Hour).Unix()
 	item := map[string]types.AttributeValue{
@@ -163,6 +166,9 @@ func dynamoItem(r Record, ttlDays int) map[string]types.AttributeValue {
 	}
 	if r.Networking != nil {
 		item["networking"] = networkingItem(r.Networking)
+	}
+	if r.PublicKey != "" {
+		item["public_key"] = &types.AttributeValueMemberS{Value: r.PublicKey}
 	}
 	return item
 }

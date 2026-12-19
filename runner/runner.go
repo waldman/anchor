@@ -38,17 +38,22 @@ type ansibleRunner struct {
 	playbookBin  string
 	secretPrefix string
 	stateTable   string
+	factsTable   string
+	hostKeyPath  string
 	awsRegion    string
 	awsEnv       []string
 }
 
 // New builds a Runner. The extra-vars it passes to ansible-playbook come from
-// cfg; see specs/05_runner.md.
-func New(cfg *config.Config) Runner {
+// cfg; see specs/05_runner.md. hostKeyPath is passed as anchor_host_key; empty
+// when the host has no key (a --dry before the first start, spec 12).
+func New(cfg *config.Config, hostKeyPath string) Runner {
 	return &ansibleRunner{
 		playbookBin:  cfg.Ansible.PlaybookBin,
 		secretPrefix: cfg.Secrets.Prefix,
 		stateTable:   cfg.State.DynamoDBTable,
+		factsTable:   cfg.FactsTable(),
+		hostKeyPath:  hostKeyPath,
 		awsRegion:    cfg.AWS.Region,
 		awsEnv:       awsEnv(cfg.AWS),
 	}
@@ -91,6 +96,10 @@ func (r *ansibleRunner) run(ctx context.Context, treeDir, node string, extraArgs
 	if r.secretPrefix != "" {
 		args = append(args, "-e", "anchor_secret_prefix="+r.secretPrefix)
 	}
+	if r.hostKeyPath != "" {
+		args = append(args, "-e", "anchor_host_key="+r.hostKeyPath)
+	}
+	args = append(args, "-e", "anchor_facts_table="+r.factsTable)
 	args = append(args, extraArgs...)
 	args = append(args, playbook)
 
