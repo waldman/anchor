@@ -314,6 +314,7 @@ changed_count          3                         (changed=N from the Ansible rec
 daemon_version         0.1.0
 error                  (empty unless failed)
 networking             IPv4 per interface        (v0.4.0+)
+public_key             the host key's public half (newer than v0.4.0)
 ttl                    (auto-purged after ttl_days, default 15)
 ```
 
@@ -357,6 +358,37 @@ Usage is in [peers.md](peers.md).
   is up is for the clustered application to judge.
 - **The plugin lives in its own collection**, not in the daemon. Finding members is
   Ansible work, for the same reason as [secrets](#secrets-contract).
+
+---
+
+<a name="fact-hand-off"></a>
+## Fact hand-off
+
+**Decision:** every host has a key pair, publishes the public key in its state
+record, and hands values to other hosts through a second table, one encrypted copy
+per reader. The daemon only creates the key; saving and reading are two plugins in
+the collection. Usage is in [facts.md](facts.md).
+
+- **The key is part of bootstrapping, like SSH host keys.** The daemon creates
+  `/etc/anchor/host.key` on first start, always, with no setting. A feature that is
+  on for some hosts and off for others fails exactly where a cluster needs it.
+- **No configuration.** The facts table is the state table's name plus `-facts`.
+  Settings stay in `anchor.toml`, none in the tree, and hosts that share a state
+  table cannot disagree on the facts table.
+- **A separate table, not a field on the host record.** One item per value, saving
+  host and reader: flat, namespaced by the reader, each item written by one host
+  only, and no 400 KB item ceiling on the number of readers. A reader finds its
+  copies with one query on its own partition.
+- **Encrypted per reader.** Values are often secret (keys, join tokens). Each copy
+  is sealed for one reader and authenticated as coming from its saving host
+  (X25519, HKDF-SHA256, ChaCha20-Poly1305), so read access to the table reveals no
+  value, and write access to it forges none.
+- **Readers are node paths, resolved on every run.** Hosts that join, leave or are
+  rebuilt are handled on the saving host's next run, without a list to keep in step.
+- **The state table is the trust boundary.** Readers trust the public key in the
+  saving host's state record. IAM on the state table is the sysadmin's decision.
+- **The plugins live in the collection,** for the same reason as
+  [cluster members](#cluster-members).
 
 ---
 

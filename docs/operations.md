@@ -39,7 +39,8 @@ Besides Anchor and its config, the installer brings what Anchor needs:
 
 - **Ansible and `boto3`**, from `apt` or `dnf`, only if missing. An existing Ansible
   is never replaced. On AlmaLinux and Rocky it enables EPEL if `boto3` is missing.
-- **The `waldman.anchor` collection**, which [finds the hosts of a node](peers.md).
+- **The `waldman.anchor` collection**, which [finds the hosts of a node](peers.md)
+  and [hands values between hosts](facts.md).
 
 Collections that only your roles use (`amazon.aws`, `ansible.posix`, ...) are **not**
 installed. Install them on each host, into a path every user sees:
@@ -91,14 +92,24 @@ becomes redundant and can be removed.
 - **Add the `node-index` index** to the table before roles use `anchor_hosts`
   (see [Existing table](#aws-setup)). The daemon itself runs without it.
 
+**Upgrading past v0.4.0** (the host key):
+
+- **Each host creates `/etc/anchor/host.key`** on its first start after the upgrade
+  and publishes `public_key` after its next run. No configuration changes.
+- **Do not bake the key into images.** Delete `/etc/anchor/host.key` before taking an
+  image, or every clone shares one key (see [The host key](facts.md#host-key)).
+- **Create the facts table and grant its permissions** (below) before roles use
+  [`anchor_facts`](facts.md). The daemon itself never touches it.
+
 ---
 
 <a name="aws-setup"></a>
 <a name="iam"></a>
 ## AWS setup
 
-Anchor needs three things in AWS: a bucket, a DynamoDB table, and permissions.
-The names below (`my-fleet-config`, `fleet-state`) are examples.
+Anchor needs a bucket, a DynamoDB table, and permissions; roles that hand values
+between hosts also need the facts table. The names below (`my-fleet-config`,
+`fleet-state`) are examples.
 
 ### Bucket
 
@@ -179,6 +190,41 @@ resource "aws_dynamodb_table" "fleet_state" {
 On an existing table, `terraform plan` must show an in-place update, not a
 replacement: a replacement deletes every record.
 
+<a name="facts-table"></a>
+### Facts table
+
+Only for roles that use [`anchor_facts`](facts.md). Its name is the state table's
+plus `-facts`, keyed by `reader` and `fact`, with no TTL (copies live until their
+saving host deletes them):
+
+```bash
+aws dynamodb create-table \
+  --table-name fleet-state-facts \
+  --attribute-definitions AttributeName=reader,AttributeType=S AttributeName=fact,AttributeType=S \
+  --key-schema AttributeName=reader,KeyType=HASH AttributeName=fact,KeyType=RANGE \
+  --billing-mode PAY_PER_REQUEST \
+  --region us-east-1
+```
+
+```hcl
+resource "aws_dynamodb_table" "fleet_state_facts" {
+  name         = "fleet-state-facts"
+  billing_mode = "PAY_PER_REQUEST"
+  hash_key     = "reader"
+  range_key    = "fact"
+
+  attribute {
+    name = "reader"
+    type = "S"
+  }
+
+  attribute {
+    name = "fact"
+    type = "S"
+  }
+}
+```
+
 ### Permissions
 
 Two identities. How they are given out (one IAM user for the fleet, one per
@@ -212,6 +258,21 @@ host, an instance role) is your decision; the permissions are the same.
       "Resource": "arn:aws:dynamodb:us-east-1:123456789012:table/fleet-state/index/node-index"
     },
     {
+      "Sid": "ReadPublicKeys",
+      "Effect": "Allow",
+      "Action": "dynamodb:BatchGetItem",
+      "Resource": "arn:aws:dynamodb:us-east-1:123456789012:table/fleet-state"
+    },
+    {
+      "Sid": "HandFacts",
+      "Effect": "Allow",
+      "Action": [
+        "dynamodb:Query", "dynamodb:GetItem", "dynamodb:PutItem",
+        "dynamodb:DeleteItem", "dynamodb:BatchWriteItem"
+      ],
+      "Resource": "arn:aws:dynamodb:us-east-1:123456789012:table/fleet-state-facts"
+    },
+    {
       "Sid": "ReadNodeSecrets",
       "Effect": "Allow",
       "Action": "secretsmanager:GetSecretValue",
@@ -223,7 +284,9 @@ host, an instance role) is your decision; the permissions are the same.
 
 - `ReadTrees`: poll `current` and download trees.
 - `WriteFleetState`: write the host's record after each run.
-- `FindNodeHosts`: the [`anchor_hosts`](peers.md) lookup.
+- `FindNodeHosts`: the [`anchor_hosts`](peers.md) lookup, and the
+  [`anchor_facts`](facts.md) module finding its readers.
+- `ReadPublicKeys`, `HandFacts`: only for roles that use [`anchor_facts`](facts.md).
 - `ReadNodeSecrets`: only for trees that follow the [secrets convention](secrets.md),
   with `[secrets].prefix = "anchor"`.
 
@@ -512,6 +575,7 @@ DynamoDB record schema:
 | `daemon_version` | String | Anchor binary version |
 | `error` | String | Error message (empty on success) |
 | `networking` | Map | IPv4 per interface, see [peers.md](peers.md) (v0.4.0+) |
+| `public_key` | String | The host key's public half, base64, see [facts.md](facts.md) (newer than v0.4.0) |
 | `ttl` | Number | Unix timestamp for auto-purge |
 
 ---
@@ -579,6 +643,23 @@ the tree or flip `current` back. The last applied sha is read from
 A role is not idempotent, typically a `command`/`shell` task without
 `changed_when`, or a template that renders differently each run. Run `--dry` to
 see which task reports a change, and fix the role.
+
+**Daemon does not start: `host key /etc/anchor/host.key: ...`**
+
+The key file is unreadable or not a key. The daemon never overwrites it. Delete it
+and start the daemon: the host gets a new key (see [The host key](facts.md#host-key)).
+
+**`anchor_facts` lookup fails: `no copy of <name> from <host> for <this host> yet`**
+
+Expected on a reader's first run, or right after it joins the readers' node: the
+saving host writes the copy on its next run. If it persists, check that the saving
+host's `readers` include this host's node, and that this host's record has a
+`public_key` (the saving host lists hosts without one as `skipped`).
+
+**`anchor_facts` lookup fails: `... key changed ...`**
+
+A host was rebuilt or its key file deleted. The saving host writes a new copy on its
+next run.
 
 **`systemctl stop anchor` takes minutes**
 
