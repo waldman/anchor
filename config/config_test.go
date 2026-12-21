@@ -216,3 +216,10 @@ func TestLoad_ReconcileExplicitFalse(t *testing.T) {
 		t.Error("reconcile = false should disable reconcile")
 	}
 }
+
+func TestFactsTable_IsStateTablePlusFacts(t *testing.T) {
+	cfg := &Config{State: StateConfig{DynamoDBTable: "fleet-state"}}
+	if got := cfg.FactsTable(); got != "fleet-state-facts" {
+		t.Errorf("FactsTable() = %q, want fleet-state-facts (spec 12)", got)
+	}
+}

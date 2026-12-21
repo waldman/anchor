@@ -36,6 +36,7 @@ type Daemon struct {
 	store     state.Store
 	inspector NetworkInspector
 	hostname  string
+	publicKey string // published in every record (specs/12_host_key.md)
 	lastSHA   string // sha of the last successful run; the tree in current/
 }
 
@@ -45,7 +46,9 @@ type NetworkInspector interface {
 	Inspect() (*state.Networking, error)
 }
 
-func New(cfg *config.Config, s3c s3.Client, r runner.Runner, store state.Store, inspector NetworkInspector) (*Daemon, error) {
+// New builds a daemon. publicKey is the host key's public half, written to
+// every record; empty only for a --dry on a host without a key.
+func New(cfg *config.Config, s3c s3.Client, r runner.Runner, store state.Store, inspector NetworkInspector, publicKey string) (*Daemon, error) {
 	hostname, err := os.Hostname()
 	if err != nil {
 		return nil, fmt.Errorf("get hostname: %w", err)
@@ -57,6 +60,7 @@ func New(cfg *config.Config, s3c s3.Client, r runner.Runner, store state.Store, 
 		store:     store,
 		inspector: inspector,
 		hostname:  hostname,
+		publicKey: publicKey,
 		lastSHA:   readLastSHA(cfg.Daemon.WorkingDir),
 	}, nil
 }
@@ -370,6 +374,7 @@ func (d *Daemon) writeState(ctx context.Context, r state.Record) {
 		slog.Warn("cannot collect networking; record written without it", "error", err)
 	}
 	r.Networking = n
+	r.PublicKey = d.publicKey
 	if err := d.store.Write(ctx, r); err != nil {
 		slog.Error("state write failed", "error", err)
 	}

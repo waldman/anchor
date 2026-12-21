@@ -146,3 +146,9 @@ func (c *Config) BuildAWSConfig(ctx context.Context) (aws.Config, error) {
 	}
 	return built, nil
 }
+
+// FactsTable is the table the anchor_facts module and lookup use: the state
+// table's name plus "-facts" (specs/12_host_key.md). There is no setting for it.
+func (c *Config) FactsTable() string {
+	return c.State.DynamoDBTable + "-facts"
+}

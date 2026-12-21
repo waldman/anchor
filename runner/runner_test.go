@@ -14,12 +14,16 @@ import (
 )
 
 func newTestRunner(playbookBin, secretPrefix string) Runner {
+	return newTestRunnerWithKey(playbookBin, secretPrefix, "")
+}
+
+func newTestRunnerWithKey(playbookBin, secretPrefix, hostKeyPath string) Runner {
 	return New(&config.Config{
 		Ansible: config.AnsibleConfig{PlaybookBin: playbookBin},
 		Secrets: config.SecretsConfig{Prefix: secretPrefix},
 		State:   config.StateConfig{DynamoDBTable: "fleet-state"},
 		AWS:     config.AWSConfig{Region: "us-east-1"},
-	})
+	}, hostKeyPath)
 }
 
 func mustLookPath(t *testing.T, name string) string {
@@ -191,7 +195,7 @@ printf '%s' "$*" > ` + out + `.args
 				t.Fatal(err)
 			}
 			tc.aws.Region = "us-east-1"
-			r := New(&config.Config{Ansible: config.AnsibleConfig{PlaybookBin: script}, AWS: tc.aws})
+			r := New(&config.Config{Ansible: config.AnsibleConfig{PlaybookBin: script}, AWS: tc.aws}, "")
 			if _, err := r.Apply(context.Background(), dir, "home/production/web", "host-01"); err != nil {
 				t.Fatalf("apply: %v", err)
 			}
@@ -318,5 +322,49 @@ func TestAnsibleRunner_CheckPassesCheckDiffAndStreams(t *testing.T) {
 	}
 	if res.ChangedCount == nil || *res.ChangedCount != 0 {
 		t.Errorf("ChangedCount = %v, want 0", res.ChangedCount)
+	}
+}
+
+// ── host key and facts table (spec 12) ──────────────────────────────────────
+
+func TestAnsibleRunner_InjectsFactsTableAndHostKey(t *testing.T) {
+	runs := map[string]func(Runner, string) error{
+		"apply": func(r Runner, dir string) error {
+			_, err := r.Apply(context.Background(), dir, "home/production/web", "host-01")
+			return err
+		},
+		"dry": func(r Runner, dir string) error {
+			_, err := r.Check(context.Background(), dir, "home/production/web", "host-01", io.Discard)
+			return err
+		},
+	}
+	for name, run := range runs {
+		t.Run(name, func(t *testing.T) {
+			script, argsFile := argsRecorder(t)
+			if err := run(newTestRunnerWithKey(script, "", "/etc/anchor/host.key"), t.TempDir()); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			data, _ := os.ReadFile(argsFile)
+			for _, want := range []string{"anchor_facts_table=fleet-state-facts\n", "anchor_host_key=/etc/anchor/host.key\n"} {
+				if !strings.Contains(string(data), want) {
+					t.Errorf("expected %q, got:\n%s", want, data)
+				}
+			}
+		})
+	}
+}
+
+func TestAnsibleRunner_NoHostKey_FactsTableStillPassed(t *testing.T) {
+	script, argsFile := argsRecorder(t)
+	if _, err := newTestRunner(script, "").Check(context.Background(), t.TempDir(), "home/production/web", "host-01", io.Discard); err != nil {
+		t.Fatalf("check: %v", err)
+	}
+	data, _ := os.ReadFile(argsFile)
+	args := string(data)
+	if strings.Contains(args, "anchor_host_key") {
+		t.Errorf("anchor_host_key must be absent when there is no key (a --dry on a host without one), got:\n%s", args)
+	}
+	if !strings.Contains(args, "anchor_facts_table=fleet-state-facts\n") {
+		t.Errorf("anchor_facts_table is passed on every run, got:\n%s", args)
 	}
 }
