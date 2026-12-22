@@ -234,6 +234,8 @@ that cannot be modelled as "the node owns its own secrets."
 
 ## Related
 
+- **[facts.md](facts.md)** — values a host creates and hands to other hosts (a key, a
+  cluster id). Secrets are values the operator chooses; facts are values a host makes.
 - **[`waldman/anchor` spec 08_secrets.md](https://github.com/waldman/anchor/blob/master/specs/08_secrets.md)** — canonical spec.
 - **[AWS setup](operations.md#aws-setup)** — the daemon's permissions.
 - **[Architecture §taxonomy](architecture.md#taxonomy)** — why the node identity drives the secret name.

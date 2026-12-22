@@ -149,8 +149,8 @@ list because of an error.
 
 - IPv4 only, and only the first address of each interface.
 - No gateway and no DNS servers.
-- It answers "who is in this cluster". It does not carry other values between
-  hosts, such as a Kafka `cluster_id` or a Ceph key.
+- It answers "who is in this cluster". To carry other values between hosts, such
+  as a Kafka `cluster_id` or a Ceph key, see [facts.md](facts.md).
 
 ---
 

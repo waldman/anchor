@@ -53,8 +53,11 @@ Ansible everywhere, with S3 as the control plane.
    any role that touches credentials.
 5. **[peers.md](peers.md)** — how a role finds the other hosts of its node and
    their IPs. Read before writing a role for anything clustered.
+6. **[facts.md](facts.md)** — how one host hands a value it created (a key, a
+   cluster id, join details) to other hosts, encrypted for each reader. Read
+   before writing a role whose hosts depend on each other's state.
 
-**AWS setup** (bucket, table, index, permissions) is in
+**AWS setup** (bucket, tables, index, permissions) is in
 [operations.md](operations.md#aws-setup).
 
 **For AI agents:** read every file in this folder before setting Anchor up or
