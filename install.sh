@@ -46,7 +46,7 @@ SERVICE_FILE="/etc/systemd/system/anchor.service"
 REPO="waldman/anchor"
 
 COLLECTION_REPO="waldman/ansible-collection-anchor"
-COLLECTION_VERSION="0.1.0"
+COLLECTION_VERSION="0.2.0"
 COLLECTION_DIR="/usr/share/ansible/collections"
 MIN_ANSIBLE="2.14"
 

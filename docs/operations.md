@@ -92,7 +92,7 @@ becomes redundant and can be removed.
 - **Add the `node-index` index** to the table before roles use `anchor_hosts`
   (see [Existing table](#aws-setup)). The daemon itself runs without it.
 
-**Upgrading past v0.4.0** (the host key):
+**Upgrading to v0.5.0** (the host key):
 
 - **Each host creates `/etc/anchor/host.key`** on its first start after the upgrade
   and publishes `public_key` after its next run. No configuration changes.
@@ -575,7 +575,7 @@ DynamoDB record schema:
 | `daemon_version` | String | Anchor binary version |
 | `error` | String | Error message (empty on success) |
 | `networking` | Map | IPv4 per interface, see [peers.md](peers.md) (v0.4.0+) |
-| `public_key` | String | The host key's public half, base64, see [facts.md](facts.md) (newer than v0.4.0) |
+| `public_key` | String | The host key's public half, base64, see [facts.md](facts.md) (v0.5.0+) |
 | `ttl` | Number | Unix timestamp for auto-purge |
 
 ---
