@@ -314,7 +314,7 @@ changed_count          3                         (changed=N from the Ansible rec
 daemon_version         0.1.0
 error                  (empty unless failed)
 networking             IPv4 per interface        (v0.4.0+)
-public_key             the host key's public half (newer than v0.4.0)
+public_key             the host key's public half (v0.5.0+)
 ttl                    (auto-purged after ttl_days, default 15)
 ```
 

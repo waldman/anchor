@@ -5,8 +5,8 @@ public key, the `kubeadm join` details of the first control-plane host, the
 `cluster_id` of the first Kafka broker. Values are often secret, so every copy is
 encrypted for the one host that reads it.
 
-**Needs Anchor newer than v0.4.0** (it gives every host a key pair) **and the
-`waldman.anchor` collection newer than v0.1.0** (the plugins).
+**Needs Anchor v0.5.0 or newer** (it gives every host a key pair) **and the
+`waldman.anchor` collection v0.2.0 or newer** (the plugins).
 
 ---
 
@@ -191,7 +191,7 @@ fingerprint:
 
 | What | Where it comes from |
 |---|---|
-| The host key, and `public_key` in each record | the daemon (newer than v0.4.0) |
+| The host key, and `public_key` in each record | the daemon (v0.5.0+) |
 | The facts table, named `<state table>-facts` | the operator, see [Facts table](operations.md#facts-table) |
 | Permissions on both tables | see [Permissions](operations.md#permissions) |
 | The `waldman.anchor` collection and `boto3` on each host | `install.sh`, see [Installation](operations.md#installation) |
