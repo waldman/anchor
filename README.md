@@ -67,6 +67,10 @@ from the distro's packages (`apt` or `dnf`, enabling EPEL if `boto3` needs it), 
 collection. It never replaces an Ansible you already have. Other collections your
 roles use are yours to install. See [`specs/11_install.md`](specs/11_install.md).
 
+To upgrade a host and keep its config, run the same one-liner with only
+`--upgrade` (and `--version <ver>` to pin one); see
+[Upgrading](docs/operations.md#installation).
+
 See [install.sh options](#installsh-options) for the full reference.
 
 ---
@@ -354,9 +358,9 @@ in-flight Ansible run (up to 30 minutes) instead of killing it mid-run.
 
 | Flag | Required | Description |
 |---|---|---|
-| `--bucket` | yes | S3 bucket (optionally with prefix) |
-| `--node` | yes | Node path (`home/production/web_server`) |
-| `--region` | yes | AWS region |
+| `--bucket` | yes, except with `--upgrade` | S3 bucket (optionally with prefix) |
+| `--node` | yes, except with `--upgrade` | Node path (`home/production/web_server`) |
+| `--region` | yes, except with `--upgrade` | AWS region |
 | `--dynamodb-table` | no | DynamoDB table name (default: `fleet-state`) |
 | `--poll-interval` | no | Poll interval (default: `5m`) |
 | `--access-key-id` | no | AWS access key |
@@ -366,6 +370,7 @@ in-flight Ansible run (up to 30 minutes) instead of killing it mid-run.
 | `--version` | no | Anchor version to install (default: latest) |
 | `--install-dir` | no | Binary install path (default: `/usr/local/bin`) |
 | `--setup-systemd` | no | Install and enable systemd service |
+| `--upgrade` | no | Upgrade an installed host and keep its config; restarts the `anchor` service if running. Refuses the config flags (`--bucket` to `--secret-prefix`) |
 
 ---
 

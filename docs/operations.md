@@ -52,8 +52,9 @@ sudo ansible-galaxy collection install amazon.aws ansible.posix \
 
 `--secret-prefix` (v0.3.2+) writes `[secrets].prefix`, which nodes following the
 [secrets convention](secrets.md) need. Omit it only if the tree uses no secrets.
-The installer rewrites `anchor.toml` from its flags on every run, so upgrade
-runs must pass the same flags; a hand-added section is lost.
+Installing writes `anchor.toml` from the flags, every time: a second install
+replaces the file, hand-added sections included. To keep it, upgrade instead
+(below).
 
 **Manual install:**
 
@@ -71,10 +72,26 @@ The unit is deliberately unsandboxed. Do not add `ProtectSystem`,
 `ProtectHome` or `NoNewPrivileges`; see
 [Unsandboxed systemd unit](architecture.md#unsandboxed-unit).
 
-**Upgrading:** re-run `install.sh` with `--version <ver>` (and
-`--setup-systemd` to rewrite the unit). Hosts installed with `--setup-systemd`
-before **v0.3.1** have a sandboxed unit that blocks every apply; re-running
-`install.sh --setup-systemd` at v0.3.1+ fixes them. A manual
+**Upgrading:** `--upgrade` installs a newer Anchor and the pinned collection
+and keeps `anchor.toml`, the host key and the local state as they are:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/waldman/anchor/master/install.sh | bash \
+  -s -- --upgrade --version 0.5.0
+```
+
+- **Omit `--version`** for the latest release.
+- **It needs an installed host**: without `/etc/anchor/anchor.toml` it stops
+  before changing anything.
+- **Config flags are refused** (`--bucket`, `--node`, credentials, ...). To change
+  the config, edit the file or install again.
+- **The service restarts at the end** if it is running, so the new version takes
+  over at once. The stop waits for a run in flight, up to 30 minutes. Not running
+  as a service: a warning, restart it yourself.
+- **`--setup-systemd`** also rewrites the unit.
+
+Hosts installed with `--setup-systemd` before **v0.3.1** have a sandboxed unit
+that blocks every apply; `install.sh --upgrade --setup-systemd` fixes them. A manual
 `anchor.service.d/override.conf` with `ProtectSystem=no` / `ProtectHome=no`
 becomes redundant and can be removed.
 
@@ -624,8 +641,8 @@ Environment=PATH=/run/current-system/sw/bin:/usr/local/bin:/usr/bin:/bin
 DynamoDB/logs show `ansible-playbook: exit status 5`; the journal shows
 `Unable to create local directories(/root/.ansible/tmp): [Errno 30] Read-only
 file system`. The host has the sandboxed unit written by `install.sh
---setup-systemd` before v0.3.1. Re-run `install.sh --setup-systemd` at
-v0.3.1+ (see [Upgrading](#installation)), or check for a hand-written unit or
+--setup-systemd` before v0.3.1. Run `install.sh --upgrade --setup-systemd`
+(see [Upgrading](#installation)), or check for a hand-written unit or
 drop-in that sets `ProtectSystem`/`ProtectHome`.
 
 **Daemon applies the same SHA on every poll**
