@@ -7,6 +7,7 @@
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/waldman/anchor/master/install.sh | bash -s -- [OPTIONS]
 #   ./install.sh [OPTIONS]
+#   ./install.sh --upgrade [--version <ver>] [--install-dir <dir>] [--setup-systemd]
 #
 # Options:
 #   --bucket            S3 bucket (required)
@@ -21,6 +22,8 @@
 #   --version           Anchor version to install (default: latest)
 #   --install-dir       Binary install directory (default: /usr/local/bin)
 #   --setup-systemd     Install and enable systemd service
+#   --upgrade           Upgrade an installed host and keep its config; restarts
+#                       the anchor service if it is running
 
 set -euo pipefail
 
@@ -38,6 +41,8 @@ SECRET_PREFIX=""
 VERSION=""
 INSTALL_DIR="/usr/local/bin"
 SETUP_SYSTEMD=false
+UPGRADE=false
+CONFIG_FLAGS=()
 
 CONFIG_DIR="/etc/anchor"
 CONFIG_FILE="$CONFIG_DIR/anchor.toml"
@@ -73,18 +78,19 @@ usage() {
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --bucket)            BUCKET="$2";            shift 2 ;;
-    --node)              NODE="$2";              shift 2 ;;
-    --region)            REGION="$2";            shift 2 ;;
-    --dynamodb-table)    DYNAMODB_TABLE="$2";    shift 2 ;;
-    --poll-interval)     POLL_INTERVAL="$2";     shift 2 ;;
-    --access-key-id)     ACCESS_KEY_ID="$2";     shift 2 ;;
-    --secret-access-key) SECRET_ACCESS_KEY="$2"; shift 2 ;;
-    --aws-profile)       AWS_PROFILE="$2";       shift 2 ;;
-    --secret-prefix)     SECRET_PREFIX="$2";     shift 2 ;;
+    --bucket)            BUCKET="$2";            CONFIG_FLAGS+=(--bucket); shift 2 ;;
+    --node)              NODE="$2";              CONFIG_FLAGS+=(--node); shift 2 ;;
+    --region)            REGION="$2";            CONFIG_FLAGS+=(--region); shift 2 ;;
+    --dynamodb-table)    DYNAMODB_TABLE="$2";    CONFIG_FLAGS+=(--dynamodb-table); shift 2 ;;
+    --poll-interval)     POLL_INTERVAL="$2";     CONFIG_FLAGS+=(--poll-interval); shift 2 ;;
+    --access-key-id)     ACCESS_KEY_ID="$2";     CONFIG_FLAGS+=(--access-key-id); shift 2 ;;
+    --secret-access-key) SECRET_ACCESS_KEY="$2"; CONFIG_FLAGS+=(--secret-access-key); shift 2 ;;
+    --aws-profile)       AWS_PROFILE="$2";       CONFIG_FLAGS+=(--aws-profile); shift 2 ;;
+    --secret-prefix)     SECRET_PREFIX="$2";     CONFIG_FLAGS+=(--secret-prefix); shift 2 ;;
     --version)           VERSION="$2";           shift 2 ;;
     --install-dir)       INSTALL_DIR="$2";       shift 2 ;;
     --setup-systemd)     SETUP_SYSTEMD=true;     shift ;;
+    --upgrade)           UPGRADE=true;           shift ;;
     --help|-h)           usage ;;
     *) error "Unknown option: $1" ;;
   esac
@@ -92,9 +98,16 @@ done
 
 # ── Validation ────────────────────────────────────────────────────────────────
 
-[[ -z "$BUCKET" ]]  && error "--bucket is required"
-[[ -z "$NODE" ]]    && error "--node is required"
-[[ -z "$REGION" ]]  && error "--region is required"
+if [[ "$UPGRADE" == true ]]; then
+  if [[ ${#CONFIG_FLAGS[@]} -gt 0 ]]; then
+    error "${CONFIG_FLAGS[0]} cannot be used with --upgrade, which keeps the config"
+  fi
+  [[ -f "$CONFIG_FILE" ]] || error "nothing to upgrade: $CONFIG_FILE is missing; install first"
+else
+  [[ -z "$BUCKET" ]]  && error "--bucket is required"
+  [[ -z "$NODE" ]]    && error "--node is required"
+  [[ -z "$REGION" ]]  && error "--region is required"
+fi
 
 # ── Platform detection ────────────────────────────────────────────────────────
 
@@ -269,19 +282,35 @@ EOF
   info "systemd service installed and started"
 }
 
+# Restart last, so the daemon starts on the new binary and collection at once.
+# The stop lets a run in flight finish (KillMode=mixed), so this may wait.
+restart_service() {
+  if [[ "$SETUP_SYSTEMD" == true ]] || systemctl is-active --quiet anchor 2>/dev/null; then
+    info "Restarting anchor (waits for a run in flight)..."
+    systemctl restart anchor
+    info "anchor restarted on v${VERSION}"
+  else
+    warn "anchor is not running as a service; restart it yourself to use v${VERSION}"
+  fi
+}
+
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 PLATFORM=$(detect_platform)
 
 install_ansible
 install_binary "$PLATFORM"
-write_config
+[[ "$UPGRADE" == false ]] && write_config
 install_collection
 
 if [[ "$SETUP_SYSTEMD" == true ]]; then
   [[ $EUID -ne 0 ]] && error "--setup-systemd requires root"
   setup_systemd
-else
+fi
+
+if [[ "$UPGRADE" == true ]]; then
+  restart_service
+elif [[ "$SETUP_SYSTEMD" == false ]]; then
   warn "--setup-systemd not set — run manually or add to systemd yourself"
   echo
   echo "  To run once:   anchor -config $CONFIG_FILE"
