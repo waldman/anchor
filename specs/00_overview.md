@@ -68,7 +68,12 @@ an index on the state table, via a separate Ansible collection
 and publishes its public key in its record. A host saving a value encrypts one
 copy per reading host, through the same collection (`12_host_key.md`).
 
-**Canary via hostname list.** Per-node `canary.txt` — one hostname per line.
+**Hosts are identified by their key.** A host's id is the hash of its public
+key, so machines with the same hostname are still separate hosts. People keep
+typing hostnames; an id, or a short prefix of one, is needed only to pick one of
+several hosts with the same name (`13_host_identity.md`).
+
+**Canary via host list.** Per-node `canary.txt` — one hostname or id per line.
 Absent = everyone gets it. Present = listed hosts only. Empty = no one gets it.
 
 **Host-specific variable overrides via `host_vars/`.** Ansible's native mechanism.

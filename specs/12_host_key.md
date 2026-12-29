@@ -31,7 +31,7 @@ no setting to turn this off, so every host in the fleet can read values saved
 for it.
 
 On every start the daemon logs one line at `info` with the key path, its
-fingerprint (below), the facts table name (below) and whether the key was just
+id (below), the facts table name (below) and whether the key was just
 created.
 
 - **Present and valid:** used as-is. The daemon never replaces it.
@@ -45,12 +45,14 @@ The key is created by the daemon, not by `install.sh`:
 
 - **Existing hosts** get a key the first time a daemon with this feature starts,
   without reinstalling.
-- **A lost key heals itself:** the next start creates a new one, and the hosts
-  saving values for this host rewrite its copies on their next run.
+- **A lost key makes a new host:** the next start creates a new key, so the
+  host gets a new id (`13_host_identity.md`) and joins as a new member. The hosts
+  saving values for it write copies for the new id on their next run. The old
+  record stays until its TTL passes or someone deletes it.
 - **Images:** an image captured before the daemon first starts carries no key, so
   every machine built from it creates its own. An image captured after the daemon
-  ran carries one, and every machine built from it would share it. Delete the key
-  file before capturing an image.
+  ran carries one, and every machine built from it would share it, and so share
+  one id and one record. Delete the key file before capturing an image.
 
 ### File
 
@@ -68,10 +70,11 @@ is missing.
 The daemon never rotates the key. Rotating = deleting the file and restarting
 the daemon.
 
-### Fingerprint
+### Id
 
-The first 16 hex characters of the SHA-256 of the 32-byte raw public key.
-Used in logs and by the collection to notice that a host's key changed.
+The SHA-256 of the 32-byte raw public key, in hex, is the host's id: the key of
+its state record (`13_host_identity.md`). It replaces the 16-character
+fingerprint this spec first defined, in logs and in the collection.
 
 ## Published Field
 
@@ -108,12 +111,13 @@ saves no values does not need to create it. A fleet that does, but has not
 created it, gets an AWS error naming the table on the first save or read.
 
 The facts table is separate from the state table because their keys differ: the
-state table holds one item per host, keyed by `hostname`; the facts table holds
+state table holds one item per host, keyed by `id`; the facts table holds
 one item per value and reader.
 
 ## AWS Access
 
-The daemon needs nothing new: it writes `public_key` with the same `PutItem`.
+The daemon needs nothing new for this: it writes `public_key` with the same
+record write (`UpdateItem` since `13_host_identity.md`).
 
 The Ansible runs that save or read values need, on top of what they already have:
 
@@ -134,7 +138,7 @@ reader, and can only have been made by its saving host (see the collection spec)
 **Write access to the state table is the boundary.** Whoever can write a record
 can claim to be a member of any node, with a key of their choice, and receive
 copies from then on. With one identity per host, limited by IAM to its own record
-(`dynamodb:LeadingKeys` on `hostname`), the boundary holds per host. With one
+(`dynamodb:LeadingKeys` on `id`), the boundary holds per host. With one
 identity shared by the fleet, every host is trusted equally.
 
 ## Compatibility

@@ -104,7 +104,7 @@ The read side queries a global secondary index on the state table:
 |---|---|
 | Name | `node-index` |
 | Partition key | `node` (String) |
-| Sort key | `hostname` (String) |
+| Sort key | `id` (String, `13_host_identity.md`) |
 | Projection | `ALL` |
 
 The index belongs to the table definition (infrastructure), not to the daemon.
@@ -116,8 +116,8 @@ it. Hosts that only publish need no new permission. The read side needs
 
 Membership must not cost every host a read of the fleet:
 
-- **Writes:** unchanged in number: one `PutItem` per host per tick. The index
-  adds one index write per `PutItem`, and `networking` adds a few hundred bytes
+- **Writes:** unchanged in number: one record write per host per tick. The index
+  adds one index write per record write, and `networking` adds a few hundred bytes
   per record.
 - **Reads:** one `Query` per node a role asks about, returning only that node's
   records. Cost grows with the size of the clusters a host reads, never with
