@@ -106,9 +106,9 @@ func (k *Key) PublicKey() string {
 	return base64.StdEncoding.EncodeToString(k.priv.PublicKey().Bytes())
 }
 
-// Fingerprint is the first 16 hex characters of the SHA-256 of the raw
-// public key.
-func (k *Key) Fingerprint() string {
+// ID is the host's id: the SHA-256 of the raw public key, 64 lowercase hex
+// characters (specs/13_host_identity.md).
+func (k *Key) ID() string {
 	sum := sha256.Sum256(k.priv.PublicKey().Bytes())
-	return hex.EncodeToString(sum[:])[:16]
+	return hex.EncodeToString(sum[:])
 }
