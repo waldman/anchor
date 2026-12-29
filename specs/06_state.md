@@ -13,6 +13,7 @@
 
 ```json
 {
+  "id": "3f9a2c1e…",
   "hostname": "web-01.example.com",
   "node": "home/production/acme_webserver",
   "sha": "abc1234def5678",
@@ -42,16 +43,20 @@ Human-readable via `cat /var/lib/anchor/state.json`.
 
 **Table name:** from `state.dynamodb_table` in config.
 
-**Partition key:** `hostname` (String). No sort key.
+**Partition key:** `id` (String). No sort key. The id is derived from the
+host's public key (`13_host_identity.md`).
 
-One record per machine. `PutItem` on every apply — overwrites the previous record.
-Table size equals fleet size, permanently.
+One record per machine. `UpdateItem` on every apply — replaces the previous
+record, keeping only `first_run_time` (see Write Behaviour). Table size equals
+fleet size, permanently.
 
 ### Record Schema
 
 | Attribute | Type | Notes |
 |---|---|---|
-| `hostname` | String | PK — `web-01.example.com` |
+| `id` | String | PK — SHA-256 of the public key, 64 hex characters (`13_host_identity.md`) |
+| `hostname` | String | `web-01.example.com`. Several records may share one |
+| `first_run_time` | String | ISO8601 UTC, `apply_time` of the record's first write; never changed |
 | `node` | String | `home/production/acme_webserver` |
 | `sha` | String | sha that was applied (or candidate sha for `skipped`) |
 | `status` | String | `success` / `failed` / `skipped` |
@@ -62,7 +67,7 @@ Table size equals fleet size, permanently.
 | `daemon_version` | String | semver |
 | `error` | String | empty unless `status=failed` |
 | `networking` | Map | `ip` / `prefix` / `network` maps keyed by interface name plus `default` (see `10_networking.md`). Absent when collection failed or nothing was found |
-| `public_key` | String | The host's X25519 public key, base64 (see `12_host_key.md`). Absent only from older daemons |
+| `public_key` | String | The host's X25519 public key, base64 (see `12_host_key.md`) |
 | `ttl` | Number | Unix timestamp — `apply_time + ttl_days * 86400` |
 
 ### TTL
@@ -87,8 +92,14 @@ before the write (`10_networking.md`), and `public_key` (`12_host_key.md`).
 `<sha run>` is the new sha for `trigger=sha_change` and `last_sha` for
 `trigger=reconcile`.
 
+The write is one `UpdateItem` that `SET`s every attribute of the write and
+`first_run_time = if_not_exists(first_run_time, :apply_time)`, and `REMOVE`s the
+optional attributes the write does not carry (`trigger`, `changed_count`,
+`networking`). The record is what `PutItem` would leave, plus `first_run_time`.
+`state.json` has no `first_run_time`.
+
 With `reconcile = true` every host writes one record per tick. At
-`poll_interval = 5m` that is 288 `PutItem` calls per host per day.
+`poll_interval = 5m` that is 288 `UpdateItem` calls per host per day.
 
 DynamoDB write failure is **non-fatal**. Log the error and continue. The apply
 already completed; losing the fleet record is an observability loss, not an

@@ -106,11 +106,12 @@ sibling of `nodes/`, keyed by node path.
 
 Semantics:
 - **Absent (404)** → all hosts apply
-- **Present, hostname listed** → this host applies
-- **Present, hostname not listed** → this host skips
+- **Present, host listed** → this host applies
+- **Present, host not listed** → this host skips
 - **Present, empty** → no host applies (emergency block)
 
-One hostname per line. Exact match — `web-01` does not match `web-01.example.com`.
+One hostname or id per line (`04_canary.md`). Exact match — `web-01` does not
+match `web-01.example.com`.
 Lines starting with `#` and blank lines are ignored.
 
 Canary lives outside `nodes/` because it is deployment-time metadata about a
@@ -124,8 +125,9 @@ Located at `commits/<sha>/host_vars/<hostname>/main.yml` — a top-level sibling
 Variables only. No tasks, no handlers, no role includes. These override variables
 set in the node's file and the playbooks it imports.
 
-Hostnames are unique across the fleet (one machine, one node), so `host_vars/` is
-intentionally global rather than per-node.
+`host_vars/` is intentionally global rather than per-node. Hosts with the same
+hostname (`13_host_identity.md`) share one directory, which is what a group of
+identical instances wants.
 
 Ansible resolves `host_vars/` automatically via `inventory_dir`. The daemon writes
 a single-line `inventory` file at the tree root at fetch time; Ansible then looks

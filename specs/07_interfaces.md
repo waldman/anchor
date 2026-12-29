@@ -52,6 +52,7 @@ type StateStore interface {
 }
 
 type StateRecord struct {
+    ID            string        // full id (spec 13)
     Hostname      string
     Node          string
     SHA           string

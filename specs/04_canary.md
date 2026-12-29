@@ -4,7 +4,7 @@
 
 Canary allows a new sha to be rolled out to a subset of machines before the full
 fleet applies it. The operator controls which machines are "canary" by listing
-their hostnames in `canary.txt`.
+their hostnames or ids in `canary.txt`.
 
 ## File Location
 
@@ -23,8 +23,8 @@ about a specific SHA rollout, not part of the node's identity. See `01_s3_layout
 | State | Behaviour |
 |---|---|
 | File absent (S3 404) | All machines apply |
-| File present, hostname listed | This machine applies |
-| File present, hostname not listed | This machine skips |
+| File present, host listed | This machine applies |
+| File present, host not listed | This machine skips |
 | File present, empty | No machine applies (emergency block) |
 
 ## File Format
@@ -35,12 +35,20 @@ about a specific SHA rollout, not part of the node's identity. See `01_s3_layout
 
 web-01.example.com
 web-02.example.com
+3f9a2c1
 ```
 
-- One fully-qualified hostname per line
+- One host reference per line (`13_host_identity.md`): a fully-qualified
+  hostname, or an id or a prefix of one (7 to 64 lowercase hex characters)
+- A hostname lists **every** host with that name; an id lists one host
 - **Exact match only** — `web-01` does not match `web-01.example.com`
-- Hostname compared against `os.Hostname()` at runtime
+- A line matches this host when it equals `os.Hostname()`, or when it is 7 to
+  64 lowercase hex characters and this host's id starts with it
 - Leading and trailing whitespace stripped per line
+
+The daemon checks the list against itself only. It does not read the state
+table, so a short prefix that another host's id also starts with makes that host
+a canary too. Use full ids in lists kept for long rollouts.
 
 ## Daemon Behaviour
 
