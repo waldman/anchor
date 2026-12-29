@@ -90,7 +90,8 @@ A host with no published interface (only loopback) writes no `networking`.
 
 **As long as its record is in the table.** Neither side judges whether a host is
 alive. A record leaves the table when its TTL passes (`state.ttl_days` after the
-last write) or when someone deletes it.
+last write) or when someone deletes it, for example with `anchor forget`
+(`14_members_forget.md`).
 
 Keep `reconcile = true` on the members: every tick then renews the TTL. With
 reconcile off, a host writes only when the sha changes, so a healthy host that

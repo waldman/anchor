@@ -195,7 +195,7 @@ hostnames means what it meant before.
 
 ## Out of Scope
 
-- **`anchor members` and `anchor forget`**: their own spec. They show short ids,
+- **`anchor members` and `anchor forget`**: `14_members_forget.md`. They show short ids,
   full ids with `-l`, `first_run_time` and the default IP, and take references.
 - **`host_vars/` by id**: hosts with the same name share variables.
 - **Renaming a host**: it changes the record's `hostname` on the next write and
