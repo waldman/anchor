@@ -153,7 +153,7 @@ func TestLoad_ReadsExistingKey(t *testing.T) {
 	}
 }
 
-func TestPublicKeyAndFingerprint(t *testing.T) {
+func TestPublicKeyAndID(t *testing.T) {
 	priv, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -180,7 +180,33 @@ func TestPublicKeyAndFingerprint(t *testing.T) {
 		t.Errorf("PublicKey() = %q, want padded base64", k.PublicKey())
 	}
 	sum := sha256.Sum256(raw)
-	if want := hex.EncodeToString(sum[:])[:16]; k.Fingerprint() != want {
-		t.Errorf("Fingerprint() = %q, want %q", k.Fingerprint(), want)
+	if want := hex.EncodeToString(sum[:]); k.ID() != want {
+		t.Errorf("ID() = %q, want the full hex SHA-256 of the raw public key %q (spec 13)", k.ID(), want)
+	}
+	if len(k.ID()) != 64 || strings.ToLower(k.ID()) != k.ID() {
+		t.Errorf("ID() = %q, want 64 lowercase hex characters", k.ID())
+	}
+}
+
+func TestID_StableAcrossLoads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "host.key")
+	created, _, err := LoadOrCreate(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.ID() != created.ID() {
+		t.Errorf("ID changed between loads: %q then %q; the id follows the key", created.ID(), loaded.ID())
+	}
+
+	other, _, err := LoadOrCreate(filepath.Join(t.TempDir(), "host.key"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.ID() == created.ID() {
+		t.Error("two new keys gave the same id")
 	}
 }

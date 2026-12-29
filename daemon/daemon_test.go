@@ -117,6 +117,7 @@ var testNetworking = &state.Networking{
 const testNode = "home/production/web"
 const testSHA = "abc1234def5678"
 const testPublicKey = "q3V0bXlwdWJsaWNrZXlpc3RoaXJ0eXR3b2J5dGVzIT0="
+const testID = "3f9a2c1e5b7d40a8c6e2f1b9d3a7c5e8f0b2d4a6c8e1f3b5d7a9c0e2f4b6d8a1"
 
 // newTestDaemon builds a daemon with reconcile disabled (pre-reconcile behaviour).
 func newTestDaemon(t *testing.T, s3c *mockS3, r runner.Runner, store *mockStore) *Daemon {
@@ -135,7 +136,7 @@ func newDaemon(t *testing.T, s3c *mockS3, r runner.Runner, store *mockStore, wor
 		},
 		Ansible: config.AnsibleConfig{PlaybookBin: "ansible-playbook"},
 	}
-	d, err := New(cfg, s3c, r, store, &mockInspector{n: testNetworking}, testPublicKey)
+	d, err := New(cfg, s3c, r, store, &mockInspector{n: testNetworking}, testID, testPublicKey)
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
@@ -875,7 +876,7 @@ func TestShutdown_InFlightRunFinishesAndIsRecorded(t *testing.T) {
 			cfg := &config.Config{Daemon: config.DaemonConfig{
 				Node: testNode, PollInterval: time.Minute, WorkingDir: t.TempDir(), Reconcile: true,
 			}}
-			d, err := New(cfg, s3WithTree(testSHA, testNode, nil), r, store, &mockInspector{}, testPublicKey)
+			d, err := New(cfg, s3WithTree(testSHA, testNode, nil), r, store, &mockInspector{}, testID, testPublicKey)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1008,5 +1009,96 @@ func TestPublicKey_OnReconcileRecord(t *testing.T) {
 	}
 	if store.records[1].Trigger != "reconcile" || store.records[1].PublicKey != testPublicKey {
 		t.Errorf("reconcile record = %+v, want trigger=reconcile with the public key", store.records[1])
+	}
+}
+
+// ── host identity (spec 13) ───────────────────────────────────────────────────
+
+func TestID_OnEveryRecord(t *testing.T) {
+	canaryKey := fmt.Sprintf("commits/%s/canary/%s.txt", testSHA, testNode)
+	cases := map[string]struct {
+		s3c    *mockS3
+		runner *mockRunner
+		status string
+	}{
+		"success": {s3WithTree(testSHA, testNode, nil), &mockRunner{}, "success"},
+		"failed":  {s3WithTree(testSHA, testNode, nil), &mockRunner{err: fmt.Errorf("boom")}, "failed"},
+		"skipped": {s3WithTree(testSHA, testNode, map[string][]byte{canaryKey: []byte("")}), &mockRunner{}, "skipped"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			store := &mockStore{}
+			d := newTestDaemon(t, tc.s3c, tc.runner, store)
+
+			d.runOnce(context.Background())
+
+			if len(store.records) != 1 || store.records[0].Status != tc.status {
+				t.Fatalf("records = %+v, want one %s", store.records, tc.status)
+			}
+			if store.records[0].ID != testID {
+				t.Errorf("id = %q, want %q", store.records[0].ID, testID)
+			}
+		})
+	}
+}
+
+func TestID_OnReconcileRecord(t *testing.T) {
+	store := &mockStore{}
+	d := newDaemon(t, s3WithTree(testSHA, testNode, nil), &mockRunner{}, store, t.TempDir(), true)
+
+	d.runOnce(context.Background()) // sha_change
+	d.runOnce(context.Background()) // reconcile
+
+	if len(store.records) != 2 {
+		t.Fatalf("records = %d, want 2", len(store.records))
+	}
+	if store.records[1].Trigger != "reconcile" || store.records[1].ID != testID {
+		t.Errorf("reconcile record = %+v, want trigger=reconcile with the id", store.records[1])
+	}
+}
+
+// canaryRun runs one tick with the given canary file and reports whether the
+// host applied.
+func canaryRun(t *testing.T, canary string) bool {
+	t.Helper()
+	canaryKey := fmt.Sprintf("commits/%s/canary/%s.txt", testSHA, testNode)
+	r := &mockRunner{}
+	d := newTestDaemon(t, s3WithTree(testSHA, testNode, map[string][]byte{canaryKey: []byte(canary)}), r, &mockStore{})
+	d.runOnce(context.Background())
+	return r.calls == 1
+}
+
+func TestCanary_ByID(t *testing.T) {
+	otherID := "8be0d47" + testID[7:]
+	cases := []struct {
+		name   string
+		canary string
+		admit  bool
+	}{
+		{"full id", testID + "\n", true},
+		{"7-character prefix", testID[:7] + "\n", true},
+		{"longer prefix", testID[:12] + "\n", true},
+		{"prefix with whitespace", "  " + testID[:7] + "  \n", true},
+		{"listed among other hosts", "other-host.example.com\n" + otherID[:7] + "\n" + testID[:9] + "\n", true},
+		{"6 characters is too short", testID[:6] + "\n", false},
+		{"another host's id", otherID + "\n", false},
+		{"another host's prefix", otherID[:7] + "\n", false},
+		{"uppercase is not an id", strings.ToUpper(testID[:7]) + "\n", false},
+		{"id with a suffix", testID + "0\n", false},
+		{"not a prefix", testID[1:8] + "\n", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := canaryRun(t, tc.canary); got != tc.admit {
+				t.Errorf("canary %q: applied = %v, want %v", tc.canary, got, tc.admit)
+			}
+		})
+	}
+}
+
+func TestCanary_HostnameStillMatches(t *testing.T) {
+	hostname, _ := os.Hostname()
+	if !canaryRun(t, hostname+"\n") {
+		t.Error("a canary line with this host's hostname must still apply")
 	}
 }

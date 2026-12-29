@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -23,6 +25,7 @@ type Store interface {
 
 // Record holds the result of a single apply event.
 type Record struct {
+	ID            string // full id, the record's key (specs/13_host_identity.md)
 	Hostname      string
 	Node          string
 	SHA           string
@@ -79,6 +82,7 @@ func newLocalStore(dir string) Store {
 }
 
 type jsonRecord struct {
+	ID            string      `json:"id"`
 	Hostname      string      `json:"hostname"`
 	Node          string      `json:"node"`
 	SHA           string      `json:"sha"`
@@ -95,6 +99,7 @@ type jsonRecord struct {
 
 func (s *localStore) Write(_ context.Context, r Record) error {
 	data, err := json.MarshalIndent(jsonRecord{
+		ID:            r.ID,
 		Hostname:      r.Hostname,
 		Node:          r.Node,
 		SHA:           r.SHA,
@@ -133,26 +138,37 @@ func newDynamoStore(awscfg aws.Config, cfg *config.Config) Store {
 }
 
 func (s *dynamoStore) Write(ctx context.Context, r Record) error {
-	_, err := s.client.PutItem(ctx, &dynamodb.PutItemInput{
-		TableName: aws.String(s.table),
-		Item:      dynamoItem(r, s.ttlDays),
-	})
-	if err != nil {
-		return fmt.Errorf("dynamodb put item: %w", err)
+	if _, err := s.client.UpdateItem(ctx, dynamoUpdate(r, s.ttlDays).input(s.table)); err != nil {
+		return fmt.Errorf("dynamodb update item: %w", err)
 	}
 	return nil
 }
 
-// dynamoItem builds the DynamoDB item for r. trigger, changed_count,
-// networking and public_key are written only when set (see specs/06_state.md).
-func dynamoItem(r Record, ttlDays int) map[string]types.AttributeValue {
+// itemUpdate is one write of a record (specs/13_host_identity.md): SET every
+// attribute of the write, set first_run_time only if the record has none, and
+// REMOVE the optional attributes this write does not carry, so the record is
+// what PutItem would leave, plus first_run_time.
+type itemUpdate struct {
+	Key            map[string]types.AttributeValue
+	Set            map[string]types.AttributeValue
+	SetIfNotExists map[string]types.AttributeValue
+	Remove         []string // sorted
+}
+
+// optionalAttributes are written only when set (specs/06_state.md).
+var optionalAttributes = []string{"changed_count", "networking", "trigger"}
+
+// dynamoUpdate builds the write of r. trigger, changed_count, networking and
+// public_key are set only when present; the first three are removed otherwise.
+func dynamoUpdate(r Record, ttlDays int) itemUpdate {
 	ttl := r.ApplyTime.Add(time.Duration(ttlDays) * 24 * time.Hour).Unix()
+	applyTime := &types.AttributeValueMemberS{Value: r.ApplyTime.UTC().Format(time.RFC3339)}
 	item := map[string]types.AttributeValue{
 		"hostname":       &types.AttributeValueMemberS{Value: r.Hostname},
 		"node":           &types.AttributeValueMemberS{Value: r.Node},
 		"sha":            &types.AttributeValueMemberS{Value: r.SHA},
 		"status":         &types.AttributeValueMemberS{Value: r.Status},
-		"apply_time":     &types.AttributeValueMemberS{Value: r.ApplyTime.UTC().Format(time.RFC3339)},
+		"apply_time":     applyTime,
 		"duration_s":     &types.AttributeValueMemberN{Value: fmt.Sprintf("%d", r.DurationS)},
 		"daemon_version": &types.AttributeValueMemberS{Value: r.DaemonVersion},
 		"error":          &types.AttributeValueMemberS{Value: r.Error},
@@ -170,7 +186,59 @@ func dynamoItem(r Record, ttlDays int) map[string]types.AttributeValue {
 	if r.PublicKey != "" {
 		item["public_key"] = &types.AttributeValueMemberS{Value: r.PublicKey}
 	}
-	return item
+	var remove []string
+	for _, name := range optionalAttributes {
+		if _, ok := item[name]; !ok {
+			remove = append(remove, name)
+		}
+	}
+	return itemUpdate{
+		Key:            map[string]types.AttributeValue{"id": &types.AttributeValueMemberS{Value: r.ID}},
+		Set:            item,
+		SetIfNotExists: map[string]types.AttributeValue{"first_run_time": applyTime},
+		Remove:         remove,
+	}
+}
+
+// input renders u as an UpdateItem call on table. Every attribute goes through
+// a #name placeholder, since several (status, ttl) are DynamoDB reserved words.
+func (u itemUpdate) input(table string) *dynamodb.UpdateItemInput {
+	names := map[string]string{}
+	values := map[string]types.AttributeValue{}
+	var set []string
+	for _, name := range sortedKeys(u.Set) {
+		names["#"+name], values[":"+name] = name, u.Set[name]
+		set = append(set, fmt.Sprintf("#%s = :%s", name, name))
+	}
+	for _, name := range sortedKeys(u.SetIfNotExists) {
+		names["#"+name], values[":"+name] = name, u.SetIfNotExists[name]
+		set = append(set, fmt.Sprintf("#%s = if_not_exists(#%s, :%s)", name, name, name))
+	}
+	expr := "SET " + strings.Join(set, ", ")
+	if len(u.Remove) > 0 {
+		var remove []string
+		for _, name := range u.Remove {
+			names["#"+name] = name
+			remove = append(remove, "#"+name)
+		}
+		expr += " REMOVE " + strings.Join(remove, ", ")
+	}
+	return &dynamodb.UpdateItemInput{
+		TableName:                 aws.String(table),
+		Key:                       u.Key,
+		UpdateExpression:          aws.String(expr),
+		ExpressionAttributeNames:  names,
+		ExpressionAttributeValues: values,
+	}
+}
+
+func sortedKeys(m map[string]types.AttributeValue) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func networkingItem(n *Networking) types.AttributeValue {

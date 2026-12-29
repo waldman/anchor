@@ -18,12 +18,22 @@ func newTestRunner(playbookBin, secretPrefix string) Runner {
 }
 
 func newTestRunnerWithKey(playbookBin, secretPrefix, hostKeyPath string) Runner {
+	id := ""
+	if hostKeyPath != "" {
+		id = testID
+	}
+	return newTestRunnerWithIdentity(playbookBin, secretPrefix, hostKeyPath, id)
+}
+
+const testID = "3f9a2c1e5b7d40a8c6e2f1b9d3a7c5e8f0b2d4a6c8e1f3b5d7a9c0e2f4b6d8a1"
+
+func newTestRunnerWithIdentity(playbookBin, secretPrefix, hostKeyPath, id string) Runner {
 	return New(&config.Config{
 		Ansible: config.AnsibleConfig{PlaybookBin: playbookBin},
 		Secrets: config.SecretsConfig{Prefix: secretPrefix},
 		State:   config.StateConfig{DynamoDBTable: "fleet-state"},
 		AWS:     config.AWSConfig{Region: "us-east-1"},
-	}, hostKeyPath)
+	}, hostKeyPath, id)
 }
 
 func mustLookPath(t *testing.T, name string) string {
@@ -195,7 +205,7 @@ printf '%s' "$*" > ` + out + `.args
 				t.Fatal(err)
 			}
 			tc.aws.Region = "us-east-1"
-			r := New(&config.Config{Ansible: config.AnsibleConfig{PlaybookBin: script}, AWS: tc.aws}, "")
+			r := New(&config.Config{Ansible: config.AnsibleConfig{PlaybookBin: script}, AWS: tc.aws}, "", "")
 			if _, err := r.Apply(context.Background(), dir, "home/production/web", "host-01"); err != nil {
 				t.Fatalf("apply: %v", err)
 			}
@@ -366,5 +376,35 @@ func TestAnsibleRunner_NoHostKey_FactsTableStillPassed(t *testing.T) {
 	}
 	if !strings.Contains(args, "anchor_facts_table=fleet-state-facts\n") {
 		t.Errorf("anchor_facts_table is passed on every run, got:\n%s", args)
+	}
+	if strings.Contains(args, "anchor_id") {
+		t.Errorf("anchor_id must be absent when there is no key, got:\n%s", args)
+	}
+}
+
+// ── host identity (spec 13) ──────────────────────────────────────────────────
+
+func TestAnsibleRunner_InjectsAnchorID(t *testing.T) {
+	runs := map[string]func(Runner, string) error{
+		"apply": func(r Runner, dir string) error {
+			_, err := r.Apply(context.Background(), dir, "home/production/web", "host-01")
+			return err
+		},
+		"dry": func(r Runner, dir string) error {
+			_, err := r.Check(context.Background(), dir, "home/production/web", "host-01", io.Discard)
+			return err
+		},
+	}
+	for name, run := range runs {
+		t.Run(name, func(t *testing.T) {
+			script, argsFile := argsRecorder(t)
+			if err := run(newTestRunnerWithIdentity(script, "", "/etc/anchor/host.key", testID), t.TempDir()); err != nil {
+				t.Fatalf("run: %v", err)
+			}
+			data, _ := os.ReadFile(argsFile)
+			if want := "anchor_id=" + testID + "\n"; !strings.Contains(string(data), want) {
+				t.Errorf("expected %q, got:\n%s", want, data)
+			}
+		})
 	}
 }

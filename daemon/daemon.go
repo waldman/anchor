@@ -36,6 +36,7 @@ type Daemon struct {
 	store     state.Store
 	inspector NetworkInspector
 	hostname  string
+	id        string // the record's key (specs/13_host_identity.md)
 	publicKey string // published in every record (specs/12_host_key.md)
 	lastSHA   string // sha of the last successful run; the tree in current/
 }
@@ -46,9 +47,9 @@ type NetworkInspector interface {
 	Inspect() (*state.Networking, error)
 }
 
-// New builds a daemon. publicKey is the host key's public half, written to
-// every record; empty only for a --dry on a host without a key.
-func New(cfg *config.Config, s3c s3.Client, r runner.Runner, store state.Store, inspector NetworkInspector, publicKey string) (*Daemon, error) {
+// New builds a daemon. id and publicKey come from the host key and are written
+// to every record; both are empty only for a --dry on a host without a key.
+func New(cfg *config.Config, s3c s3.Client, r runner.Runner, store state.Store, inspector NetworkInspector, id, publicKey string) (*Daemon, error) {
 	hostname, err := os.Hostname()
 	if err != nil {
 		return nil, fmt.Errorf("get hostname: %w", err)
@@ -60,6 +61,7 @@ func New(cfg *config.Config, s3c s3.Client, r runner.Runner, store state.Store, 
 		store:     store,
 		inspector: inspector,
 		hostname:  hostname,
+		id:        id,
 		publicKey: publicKey,
 		lastSHA:   readLastSHA(cfg.Daemon.WorkingDir),
 	}, nil
@@ -331,11 +333,35 @@ func (d *Daemon) checkCanary(ctx context.Context, sha string) (bool, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if line == d.hostname {
+		if d.canaryLineMatches(line) {
 			return true, nil
 		}
 	}
 	return false, nil // not listed (or empty file)
+}
+
+// canaryLineMatches reports whether a canary line names this host: its
+// hostname, or an id prefix of 7 to 64 lowercase hex characters
+// (specs/04_canary.md).
+func (d *Daemon) canaryLineMatches(line string) bool {
+	if line == d.hostname {
+		return true
+	}
+	return isIDPrefix(line) && d.id != "" && strings.HasPrefix(d.id, line)
+}
+
+// isIDPrefix reports whether s can be an id prefix: 7 to 64 lowercase hex
+// characters (specs/13_host_identity.md).
+func isIDPrefix(s string) bool {
+	if len(s) < 7 || len(s) > 64 {
+		return false
+	}
+	for _, c := range s {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
 }
 
 // downloadTree copies commits/<sha>/ into dir, verifies the node file and
@@ -374,6 +400,7 @@ func (d *Daemon) writeState(ctx context.Context, r state.Record) {
 		slog.Warn("cannot collect networking; record written without it", "error", err)
 	}
 	r.Networking = n
+	r.ID = d.id
 	r.PublicKey = d.publicKey
 	if err := d.store.Write(ctx, r); err != nil {
 		slog.Error("state write failed", "error", err)

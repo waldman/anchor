@@ -62,16 +62,16 @@ func main() {
 		slog.Error("host key", "path", hostkey.DefaultPath, "error", err)
 		os.Exit(1)
 	}
-	keyPath, publicKey := "", ""
+	keyPath, id, publicKey := "", "", ""
 	if key != nil {
-		keyPath, publicKey = hostkey.DefaultPath, key.PublicKey()
+		keyPath, id, publicKey = hostkey.DefaultPath, key.ID(), key.PublicKey()
 	}
 
 	s3client := anchors3.New(awscfg, cfg)
 	store := state.NewCompositeStore(awscfg, cfg, cfg.Daemon.WorkingDir)
-	r := runner.New(cfg, keyPath)
+	r := runner.New(cfg, keyPath, id)
 
-	d, err := daemon.New(cfg, s3client, r, store, netinfo.NewInspector(), publicKey)
+	d, err := daemon.New(cfg, s3client, r, store, netinfo.NewInspector(), id, publicKey)
 	if err != nil {
 		slog.Error("failed to create daemon", "error", err)
 		os.Exit(1)
@@ -97,20 +97,20 @@ func loadHostKey(cfg *config.Config, dry bool) (*hostkey.Key, error) {
 	if dry {
 		key, err := hostkey.Load(hostkey.DefaultPath)
 		if errors.Is(err, os.ErrNotExist) {
-			slog.Info("host key", "path", hostkey.DefaultPath, "fingerprint", "none (--dry does not create one)", "facts_table", cfg.FactsTable())
+			slog.Info("host key", "path", hostkey.DefaultPath, "id", "none (--dry does not create one)", "facts_table", cfg.FactsTable())
 			return nil, nil
 		}
 		if err != nil {
 			return nil, err
 		}
-		slog.Info("host key", "path", hostkey.DefaultPath, "fingerprint", key.Fingerprint(), "created", false, "facts_table", cfg.FactsTable())
+		slog.Info("host key", "path", hostkey.DefaultPath, "id", key.ID(), "created", false, "facts_table", cfg.FactsTable())
 		return key, nil
 	}
 	key, created, err := hostkey.LoadOrCreate(hostkey.DefaultPath)
 	if err != nil {
 		return nil, err
 	}
-	slog.Info("host key", "path", hostkey.DefaultPath, "fingerprint", key.Fingerprint(), "created", created, "facts_table", cfg.FactsTable())
+	slog.Info("host key", "path", hostkey.DefaultPath, "id", key.ID(), "created", created, "facts_table", cfg.FactsTable())
 	return key, nil
 }
 
