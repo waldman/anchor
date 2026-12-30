@@ -266,7 +266,7 @@ host, an instance role) is your decision; the permissions are the same.
     {
       "Sid": "WriteFleetState",
       "Effect": "Allow",
-      "Action": ["dynamodb:UpdateItem", "dynamodb:GetItem", "dynamodb:DescribeTable"],
+      "Action": ["dynamodb:UpdateItem", "dynamodb:GetItem", "dynamodb:DeleteItem", "dynamodb:DescribeTable"],
       "Resource": "arn:aws:dynamodb:us-east-1:123456789012:table/fleet-state"
     },
     {
@@ -301,7 +301,8 @@ host, an instance role) is your decision; the permissions are the same.
 ```
 
 - `ReadTrees`: poll `current` and download trees.
-- `WriteFleetState`: write the host's record after each run.
+- `WriteFleetState`: write the host's record after each run; `DeleteItem` is for
+  [`anchor forget`](#forget).
 - `FindNodeHosts`: the [`anchor_hosts`](peers.md) lookup, and the
   [`anchor_facts`](facts.md) module finding its readers.
 - `ReadPublicKeys`, `HandFacts`: only for roles that use [`anchor_facts`](facts.md).
@@ -538,10 +539,75 @@ For interactive changes prefer the AWS console — it validates JSON before savi
 
 ---
 
+<a name="members"></a>
+<a name="forget"></a>
+## Removing dead hosts: `anchor members` and `anchor forget`
+
+A host stays a member of its node while its record is in the state table: until
+`ttl_days` after its last write (default 15). A box destroyed without warning, such
+as one replaced when a cluster is reprovisioned, is still listed by
+[`anchor_hosts`](peers.md) and still gets copies from [`anchor_facts`](facts.md)
+until then. Two commands fix that from any host of the fleet, with the binary,
+config and credentials already on it (v0.6.0+):
+
+```bash
+sudo anchor members [-config PATH] [-l] [NODE]
+sudo anchor forget  [-config PATH] [-node NODE] HOST [HOST...]
+```
+
+`NODE` and `-node` default to this host's own node. Neither command needs the
+daemon stopped.
+
+**List the node.** A reprovisioned box usually keeps its hostname, so the dead one
+and its replacement share a name:
+
+```
+$ sudo anchor members home/production/es
+HOSTNAME  ID       IP         FIRST RUN         LAST RUN          STATUS   VERSION
+es-01     8be0d47  10.0.1.11  2026-11-02 14:02  2026-12-14 09:00  success  0.5.0
+es-01     3f9a2c1  10.0.1.17  2026-12-28 09:40  2026-12-29 10:41  success  0.6.0
+es-02     c41d9e0  10.0.1.18  2026-12-28 09:41  2026-12-29 10:40  success  0.6.0
+```
+
+- `ID` is the short id: 7 characters, more when two hosts of the listing share
+  them; `-l` shows full ids. See [identity.md](identity.md#naming).
+- Anchor does not judge which hosts are alive. An old `LAST RUN` is the hint; here
+  the first `es-01` last ran two weeks ago.
+- A record whose id is not the hash of its public key is not listed. It gets a
+  warning on stderr with its full id, which `forget` accepts.
+
+**Forget the dead ones**, by hostname or id:
+
+```
+$ sudo anchor forget -node home/production/es 8be0d47
+forgot es-01 8be0d47: state record, 2 facts saved, 3 copies held
+```
+
+For each host, `forget` deletes its state record (peers stop listing it on their
+next run, and savers stop writing it copies), the copies of values it saved for
+other hosts, and every copy held for it. The facts table has no TTL, so without
+`forget` those copies would stay forever.
+
+- **A HOST that matches several hosts is an error**, listing them with their short
+  ids, and nothing is deleted, for any HOST of the call. Pass the id.
+- **A hostname or short id is looked up in `-node`; a full id anywhere in the
+  fleet.** A full id whose record has already expired still has its facts cleaned.
+- **No match is reported, not an error**, so re-running is safe.
+- **No prompt and no liveness check.** A host forgotten by mistake that is still
+  running writes its record on its next run and rejoins its node, with the same id
+  and a new first run.
+- Exit `0` when done, `1` on a usage, config or AWS error, or an ambiguous HOST.
+  After an AWS error, the hosts already printed are done; re-run the command.
+
+The permission is `dynamodb:DeleteItem` on the state table (see
+[Permissions](#aws-setup)); the rest is already granted to every host.
+
+---
+
 <a name="fleet-visibility"></a>
 ## Fleet visibility
 
-Query DynamoDB for fleet status:
+`anchor members` (above) lists one node. For the whole fleet, query DynamoDB:
 
 ```bash
 # Full fleet snapshot
@@ -680,6 +746,16 @@ run. If it persists, check that the saving host's `readers` include this host's 
 
 Several hosts of the node share the hostname. Pass an id instead, usually `.id` from
 `anchor_hosts` (see [identity.md](identity.md#roles)).
+
+**`anchor forget` fails: `<HOST> matches 2 members of <node>`**
+
+Several hosts of the node share the hostname. Run `anchor members <node>` and pass
+the short id of the one to forget.
+
+**`anchor forget` fails: `AccessDeniedException ... DeleteItem`**
+
+The hosts' policy lacks `dynamodb:DeleteItem` on the state table (added in v0.6.0,
+see [Permissions](#aws-setup)).
 
 **`systemctl stop anchor` takes minutes**
 

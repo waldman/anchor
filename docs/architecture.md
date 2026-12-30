@@ -388,6 +388,29 @@ Usage is in [peers.md](peers.md).
 
 ---
 
+<a name="forget"></a>
+## Removing dead hosts
+
+**Decision:** `anchor members` and `anchor forget`, two one-shot commands of the
+daemon binary, run on any host of the fleet (v0.6.0+). Usage is in
+[operations.md](operations.md#forget).
+
+- **On a host, not on a laptop.** Anchor has no server, and every host already has
+  the binary, the config and the credentials. Nothing to install for the operator,
+  and no second set of credentials to give out.
+- **Delete, never deactivate.** The table is a status board: a forgotten host that
+  is still alive writes its record again on its next run and rejoins. So no prompt
+  and no liveness check: a mistake undoes itself.
+- **The facts too.** The facts table has no TTL, so a forgotten host's copies are
+  deleted with it, found through the `readers` map of the copies it saved.
+- **Ambiguity stops everything.** A hostname that matches two hosts is an error
+  before anything is deleted: a reprovisioned node's dead box and its replacement
+  usually share a name.
+- **Cost:** hosts get `DeleteItem` on the state table. Little new power: their
+  `UpdateItem` already reaches every record.
+
+---
+
 <a name="fact-hand-off"></a>
 ## Fact hand-off
 

@@ -132,25 +132,16 @@ A record leaves in one of two ways:
 
 - **By itself**, `ttl_days` after the host's last write (default 15). DynamoDB may
   take a few more days to delete it.
-- **By hand**, when a machine is retired. Stop its daemon first, or it writes the
-  record again. Records are keyed by id; find it by hostname, then delete:
+- **By hand**, with `anchor forget`, run on any host of the fleet (Anchor v0.6.0+).
+  See [Removing dead hosts](operations.md#forget):
 
 ```bash
-aws dynamodb query \
-  --table-name fleet-state --index-name node-index --region us-east-1 \
-  --key-condition-expression '#n = :n' --filter-expression 'hostname = :h' \
-  --expression-attribute-names '{"#n": "node"}' \
-  --expression-attribute-values '{":n": {"S": "home/production/zookeeper"}, ":h": {"S": "zk-03.example.com"}}' \
-  | jq -r '.Items[] | "\(.id.S) \(.first_run_time.S) \(.networking.M.ip.M.default.S)"'
-
-aws dynamodb delete-item \
-  --table-name fleet-state \
-  --region us-east-1 \
-  --key '{"id": {"S": "<id>"}}'
+sudo anchor members home/production/zookeeper
+sudo anchor forget -node home/production/zookeeper zk-03.example.com
 ```
 
-  Several lines mean several hosts share the name; `first_run_time` and the IP tell
-  which is which.
+  When several hosts share the name, `members` tells them apart by first run, last
+  run and IP, and `forget` takes the short id it shows.
 
 Keep `reconcile = true` on cluster members. With it off, a host writes only when
 the sha changes, and a healthy host can expire from the table.
