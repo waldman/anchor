@@ -13,7 +13,8 @@ Deployment, configuration, and day-two runbook.
 - **Ansible** at the system level (`ansible-playbook` on `$PATH`), 2.14 or newer.
   `install.sh` installs it if missing.
 - **`hostname -f`** must return the machine's fully-qualified hostname — Anchor
-  uses this for canary matching and DynamoDB records.
+  uses this for canary matching, `host_vars/` and the `hostname` in DynamoDB
+  records. It need not be unique: hosts are keyed by [id](identity.md).
 
 ---
 
@@ -118,6 +119,16 @@ becomes redundant and can be removed.
 - **Create the facts table and grant its permissions** (below) before roles use
   [`anchor_facts`](facts.md). The daemon itself never touches it.
 
+**Upgrading to v0.6.0** (host identity, [identity.md](identity.md#upgrading)):
+
+- **Recreate the state table** with `id` as its key and `node-index` sorted by `id`
+  (below), and **empty the facts table**. DynamoDB cannot change a key in place.
+- **Permissions:** the daemon writes its record with `UpdateItem`, not `PutItem`.
+- **Upgrade the daemon and the collection (v0.3.0) together.** Roles that use
+  `anchor_facts` or pick a first host need the changes in
+  [identity.md](identity.md#upgrading).
+- Records come back on each host's next run; values on each saving host's next run.
+
 ---
 
 <a name="aws-setup"></a>
@@ -135,18 +146,19 @@ recovered. The bucket's name goes in `[s3].bucket`.
 
 ### Table
 
-One table, keyed by `hostname`, with TTL on the `ttl` attribute and the
-`node-index` index. The index is what [`anchor_hosts`](peers.md) reads; without
-it the daemon still runs, but that lookup fails.
+One table, keyed by `id` (the hash of each host's public key, see
+[identity.md](identity.md)), with TTL on the `ttl` attribute and the `node-index`
+index. The index is what [`anchor_hosts`](peers.md) reads; without it the daemon
+still runs, but that lookup fails.
 
 **New table:**
 
 ```bash
 aws dynamodb create-table \
   --table-name fleet-state \
-  --attribute-definitions AttributeName=hostname,AttributeType=S AttributeName=node,AttributeType=S \
-  --key-schema AttributeName=hostname,KeyType=HASH \
-  --global-secondary-indexes 'IndexName=node-index,KeySchema=[{AttributeName=node,KeyType=HASH},{AttributeName=hostname,KeyType=RANGE}],Projection={ProjectionType=ALL}' \
+  --attribute-definitions AttributeName=id,AttributeType=S AttributeName=node,AttributeType=S \
+  --key-schema AttributeName=id,KeyType=HASH \
+  --global-secondary-indexes 'IndexName=node-index,KeySchema=[{AttributeName=node,KeyType=HASH},{AttributeName=id,KeyType=RANGE}],Projection={ProjectionType=ALL}' \
   --billing-mode PAY_PER_REQUEST \
   --region us-east-1
 
@@ -156,32 +168,20 @@ aws dynamodb update-time-to-live \
   --region us-east-1
 ```
 
-**Existing table** (created for v0.3.2 or older, without the index). Adding the
-index does not interrupt the daemons; DynamoDB fills it from the existing
-records in the background:
+**Existing table** (keyed by `hostname`, created for v0.5.0 or older). A key
+cannot be changed in place: delete the table and create it as above. Records come
+back on each host's next run.
 
-```bash
-aws dynamodb update-table \
-  --table-name fleet-state \
-  --attribute-definitions AttributeName=node,AttributeType=S AttributeName=hostname,AttributeType=S \
-  --global-secondary-index-updates '[{"Create":{"IndexName":"node-index","KeySchema":[{"AttributeName":"node","KeyType":"HASH"},{"AttributeName":"hostname","KeyType":"RANGE"}],"Projection":{"ProjectionType":"ALL"}}}]' \
-  --region us-east-1
-
-# wait until this prints ACTIVE
-aws dynamodb describe-table --table-name fleet-state --region us-east-1 \
-  --query 'Table.GlobalSecondaryIndexes[?IndexName==`node-index`].IndexStatus' --output text
-```
-
-**Terraform** (AWS provider 5.x), for a new or an existing table:
+**Terraform** (AWS provider 5.x):
 
 ```hcl
 resource "aws_dynamodb_table" "fleet_state" {
   name         = "fleet-state"
   billing_mode = "PAY_PER_REQUEST"
-  hash_key     = "hostname"
+  hash_key     = "id"
 
   attribute {
-    name = "hostname"
+    name = "id"
     type = "S"
   }
 
@@ -193,7 +193,7 @@ resource "aws_dynamodb_table" "fleet_state" {
   global_secondary_index {
     name            = "node-index"
     hash_key        = "node"
-    range_key       = "hostname"
+    range_key       = "id"
     projection_type = "ALL"
   }
 
@@ -204,15 +204,16 @@ resource "aws_dynamodb_table" "fleet_state" {
 }
 ```
 
-On an existing table, `terraform plan` must show an in-place update, not a
-replacement: a replacement deletes every record.
+Changing `hash_key` on a table Terraform already manages replaces it, which is
+what the v0.6.0 upgrade needs. Any other change should plan as an in-place update:
+a replacement deletes every record.
 
 <a name="facts-table"></a>
 ### Facts table
 
 Only for roles that use [`anchor_facts`](facts.md). Its name is the state table's
-plus `-facts`, keyed by `reader` and `fact`, with no TTL (copies live until their
-saving host deletes them):
+plus `-facts`, keyed by `reader` (the reading host's id) and `fact`, with no TTL
+(copies live until their saving host deletes them):
 
 ```bash
 aws dynamodb create-table \
@@ -265,7 +266,7 @@ host, an instance role) is your decision; the permissions are the same.
     {
       "Sid": "WriteFleetState",
       "Effect": "Allow",
-      "Action": ["dynamodb:PutItem", "dynamodb:GetItem", "dynamodb:DescribeTable"],
+      "Action": ["dynamodb:UpdateItem", "dynamodb:GetItem", "dynamodb:DescribeTable"],
       "Resource": "arn:aws:dynamodb:us-east-1:123456789012:table/fleet-state"
     },
     {
@@ -444,7 +445,7 @@ release metadata, `host_vars/` is per-machine data.
 |---|---|
 | File absent | All machines apply |
 | File present, empty | No machines apply |
-| File present, non-empty | Only listed hostnames apply |
+| File present, non-empty | Only listed hosts apply: by hostname, or by id or a prefix of 7+ characters ([identity.md](identity.md#canary)) |
 
 **Staged rollout procedure:**
 
@@ -547,13 +548,14 @@ Query DynamoDB for fleet status:
 aws dynamodb scan \
   --table-name fleet-state \
   --region us-east-1 \
-  | jq '.Items[] | {hostname: .hostname.S, sha: .sha.S, status: .status.S, apply_time: .apply_time.S}'
+  | jq '.Items[] | {hostname: .hostname.S, id: .id.S[0:7], sha: .sha.S, status: .status.S, apply_time: .apply_time.S}'
 
-# Single machine
-aws dynamodb get-item \
+# Single machine, by hostname (several results: hosts that share the name)
+aws dynamodb scan \
   --table-name fleet-state \
   --region us-east-1 \
-  --key '{"hostname": {"S": "web-01.example.com"}}'
+  --filter-expression "hostname = :h" \
+  --expression-attribute-values '{":h": {"S": "web-01.example.com"}}'
 
 # Failed machines
 aws dynamodb scan \
@@ -581,7 +583,9 @@ DynamoDB record schema:
 
 | Attribute | Type | Description |
 |---|---|---|
-| `hostname` (PK) | String | Fully-qualified hostname |
+| `id` (PK) | String | SHA-256 of the host's public key, hex (v0.6.0+, see [identity.md](identity.md)) |
+| `hostname` | String | Fully-qualified hostname; several records may share one |
+| `first_run_time` | String | ISO-8601, the record's first write; never changed (v0.6.0+) |
 | `node` | String | Node path (`home/production/web_server`) |
 | `sha` | String | SHA that was applied |
 | `status` | String | `success` / `failed` / `skipped` |
@@ -668,15 +672,14 @@ and start the daemon: the host gets a new key (see [The host key](facts.md#host-
 
 **`anchor_facts` lookup fails: `no copy of <name> from <host> for <this host> yet`**
 
-Expected on a reader's first run, or right after it joins the readers' node: the
-saving host writes the copy on its next run. If it persists, check that the saving
-host's `readers` include this host's node, and that this host's record has a
-`public_key` (the saving host lists hosts without one as `skipped`).
+Expected on a reader's first run, right after it joins the readers' node, or after
+its key changed (a new key is a new id): the saving host writes the copy on its next
+run. If it persists, check that the saving host's `readers` include this host's node.
 
-**`anchor_facts` lookup fails: `... key changed ...`**
+**`anchor_facts` lookup fails: `host=<name> matches 2 members of <node>`**
 
-A host was rebuilt or its key file deleted. The saving host writes a new copy on its
-next run.
+Several hosts of the node share the hostname. Pass an id instead, usually `.id` from
+`anchor_hosts` (see [identity.md](identity.md#roles)).
 
 **`systemctl stop anchor` takes minutes**
 

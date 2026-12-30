@@ -4,7 +4,8 @@ How a role finds the other machines of its cluster (ZooKeeper, Kafka, HBase,
 Hadoop, Ceph) and their IPs, without a hand-written list.
 
 **Needs Anchor v0.4.0 or newer.** v0.3.2 and older do not publish IPs or pass
-the table name to Ansible.
+the table name to Ansible. `id` and `first_run_time` need Anchor v0.6.0 and the
+collection v0.3.0 ([identity.md](identity.md)).
 
 ---
 
@@ -24,11 +25,13 @@ zookeeper_members: "{{ lookup('waldman.anchor.anchor_hosts', 'home/production/zo
 ```
 
 Use `anchor_node` in place of the path to get the hosts of the node being applied.
-The result is always a list, sorted by hostname, and empty if the node has no
-hosts:
+The result is always a list, **oldest host first** (by `first_run_time`, then
+`id`), and empty if the node has no hosts:
 
 ```yaml
 - hostname: zk-01.example.com
+  id: 3f9a2c1e5b7d40a8…               # the hash of the host's public key
+  first_run_time: 2026-12-20T14:02:11Z
   node: home/production/zookeeper
   networking:
     ip:      {default: 10.0.1.15,   eth0: 10.0.1.15,   eth1: 192.168.50.15}
@@ -39,6 +42,9 @@ hosts:
 `default` is the interface that holds the machine's default route. Use it unless
 the cluster has its own network. It spares the role from knowing that one machine
 calls its interface `eth0` and another `enp1s0`.
+
+Hosts are told apart by `id`: several may share a hostname, and each is its own
+entry ([identity.md](identity.md)).
 
 ---
 
@@ -77,8 +83,20 @@ in the list as an id:** positions shift when a host joins or leaves.
 **Everyone except this host:**
 
 ```yaml
-zookeeper_others: "{{ zookeeper_members | rejectattr('hostname', 'equalto', inventory_hostname) | list }}"
+zookeeper_others: "{{ zookeeper_members | rejectattr('id', 'equalto', anchor_id) | list }}"
 ```
+
+**One host for a job only one should do** (create a cluster id, bootstrap a
+database): the node's oldest member. It stays first whoever joins later:
+
+```yaml
+first: "{{ zookeeper_members | first }}"
+# ...
+when: first.id == anchor_id
+```
+
+Compare ids, not hostnames: hosts that share a name would all match
+(`anchor_id` is this host's id, passed by Anchor).
 
 ---
 
@@ -115,14 +133,24 @@ A record leaves in one of two ways:
 - **By itself**, `ttl_days` after the host's last write (default 15). DynamoDB may
   take a few more days to delete it.
 - **By hand**, when a machine is retired. Stop its daemon first, or it writes the
-  record again:
+  record again. Records are keyed by id; find it by hostname, then delete:
 
 ```bash
+aws dynamodb query \
+  --table-name fleet-state --index-name node-index --region us-east-1 \
+  --key-condition-expression '#n = :n' --filter-expression 'hostname = :h' \
+  --expression-attribute-names '{"#n": "node"}' \
+  --expression-attribute-values '{":n": {"S": "home/production/zookeeper"}, ":h": {"S": "zk-03.example.com"}}' \
+  | jq -r '.Items[] | "\(.id.S) \(.first_run_time.S) \(.networking.M.ip.M.default.S)"'
+
 aws dynamodb delete-item \
   --table-name fleet-state \
   --region us-east-1 \
-  --key '{"hostname": {"S": "zk-03.example.com"}}'
+  --key '{"id": {"S": "<id>"}}'
 ```
+
+  Several lines mean several hosts share the name; `first_run_time` and the IP tell
+  which is which.
 
 Keep `reconcile = true` on cluster members. With it off, a host writes only when
 the sha changes, and a healthy host can expire from the table.

@@ -115,7 +115,7 @@ deployment-time metadata about a specific SHA rollout, not part of node identity
 |---|---|
 | File absent | All machines apply |
 | File present, empty | No machines apply (emergency block) |
-| File present, non-empty | Only machines whose hostname appears apply |
+| File present, non-empty | Only machines whose hostname or id appears apply |
 
 This covers three deployment patterns with a single mechanism:
 - **Standard deploy**: upload tree, no `canary.txt`, flip `current` — all apply.
@@ -125,8 +125,9 @@ This covers three deployment patterns with a single mechanism:
 - **Emergency halt**: write an empty `canary.txt` to the active commit — all
   machines skip next poll. Remove to resume.
 
-Canary uses exact hostname match (`hostname -f`). No glob, no regex — a wrong
-entry silently excludes a machine, which is safe (it misses a deploy) rather than
+Canary uses exact hostname match (`hostname -f`), or an id prefix of 7 or more
+characters ([identity.md](identity.md#canary)). No glob, no regex — a wrong entry
+silently excludes a machine, which is safe (it misses a deploy) rather than
 dangerous (it applies the wrong config).
 
 ---
@@ -176,7 +177,7 @@ same second. The first tick after startup runs immediately. Not configurable.
   `shell` task without `changed_when` reports `changed` every time and looks
   like permanent drift. This was always Anchor's invariant; reconcile enforces it.
 - **One full `ansible-playbook` run per host per tick**, and one DynamoDB
-  `PutItem` (288 per day at `poll_interval = 5m`). `poll_interval` is now the
+  `UpdateItem` (288 per day at `poll_interval = 5m`). `poll_interval` is now the
   drift-correction latency, not just deploy latency; size it with both in mind.
 
 ---
@@ -303,7 +304,9 @@ time running Ansible.
 reconcile on, once per tick).
 
 ```
-hostname        (PK)   web-01.example.com
+id              (PK)   SHA-256 of the host's public key   (v0.6.0+; was hostname)
+hostname               web-01.example.com
+first_run_time         2026-08-01T09:12:44Z      (first write of this record; v0.6.0+)
 node                   home/production/web_server
 sha                    abc1234def5678
 status                 success | failed | skipped
@@ -326,11 +329,12 @@ State lives in DynamoDB rather than a central log aggregator because:
 - **TTL auto-purge** — stale records for decommissioned machines clean themselves
   up without a maintenance job.
 
-The tradeoff: no historical timeline (only the latest apply per hostname). If
+The tradeoff: no historical timeline (only the latest apply per host). If
 timeline history matters, forward to CloudWatch Logs or a SIEM separately.
 
-`PK = hostname` means one record per machine, always overwritten (`PutItem`). This
-is intentional — the table is a fleet status board, not an audit log.
+One record per machine, replaced on every write (an `UpdateItem` that keeps only
+`first_run_time`). This is intentional — the table is a fleet status board, not
+an audit log.
 
 **Drift is a record, not a separate signal:** `trigger = reconcile AND
 changed_count > 0` means the last tick found the host diverged and corrected it.
@@ -358,6 +362,29 @@ Usage is in [peers.md](peers.md).
   is up is for the clustered application to judge.
 - **The plugin lives in its own collection**, not in the daemon. Finding members is
   Ansible work, for the same reason as [secrets](#secrets-contract).
+
+---
+
+<a name="host-identity"></a>
+## Host identity
+
+**Decision:** a host is identified by the hash of its public key, not its hostname
+(v0.6.0+). Usage is in [identity.md](identity.md).
+
+- **Hostnames are not unique.** Auto-scaled groups often give every instance one
+  name, and rebuilt machines keep theirs. Keyed by hostname, such hosts overwrote
+  each other's record and only one was ever a member.
+- **The key already existed** (for [fact hand-off](#fact-hand-off)), so the id costs
+  nothing to allocate and is unique without coordination.
+- **People type hostnames; ids flow through data.** Canary lists and `host=` take a
+  hostname, or a git-style short id when names repeat. Roles compare `anchor_id` with
+  ids from a lookup instead of typing them.
+- **Oldest first.** `anchor_hosts` sorts by `first_run_time`, so "the first host" is
+  stable: a host that joins later never takes over a job created once.
+- **A record must match its key.** Readers ignore a record whose id is not the hash
+  of its `public_key`, so a writer cannot claim another host's id.
+- **Cost:** the state table had to be recreated, and the collection's results
+  changed shape (collection v0.3.0).
 
 ---
 
