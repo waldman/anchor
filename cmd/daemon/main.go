@@ -5,13 +5,17 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
 
+	"github.com/aws/aws-sdk-go-v2/service/dynamodb"
+
 	"github.com/waldman/anchor/config"
 	"github.com/waldman/anchor/daemon"
+	"github.com/waldman/anchor/fleet"
 	"github.com/waldman/anchor/hostkey"
 	"github.com/waldman/anchor/netinfo"
 	"github.com/waldman/anchor/runner"
@@ -19,22 +23,93 @@ import (
 	"github.com/waldman/anchor/state"
 )
 
-func main() {
-	cfgPath := flag.String("config", "/etc/anchor/anchor.toml", "path to config file")
-	daemonMode := flag.Bool("daemon", false, "run continuously, polling on an interval (for systemd)")
-	dry := flag.Bool("dry", false, "check this host's desired state with --check --diff once, change nothing (exit 0 in sync, 2 would change, 1 error)")
-	flag.Parse()
+const defaultConfigPath = "/etc/anchor/anchor.toml"
 
-	if *dry && *daemonMode {
-		fmt.Fprintln(os.Stderr, "anchor: --dry cannot be combined with --daemon")
+// invocation is the parsed command line: the daemon (command "") or one of
+// the commands of specs/14_members_forget.md.
+type invocation struct {
+	command     string // "", "members" or "forget"
+	config      string
+	daemon, dry bool
+	long        bool     // members -l
+	node        string   // members NODE, forget -node; empty for [daemon].node
+	hosts       []string // forget HOSTs
+}
+
+// parseArgs parses args (without the program name). The command comes first,
+// its flags after it; `anchor [-config PATH] [--daemon | --dry]` is unchanged.
+func parseArgs(args []string) (invocation, error) {
+	inv := invocation{}
+	fs := flag.NewFlagSet("anchor", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.StringVar(&inv.config, "config", defaultConfigPath, "path to config file")
+
+	command := ""
+	if len(args) > 0 && (args[0] == "members" || args[0] == "forget") {
+		command, args = args[0], args[1:]
+	}
+	inv.command = command
+	switch command {
+	case "":
+		fs.BoolVar(&inv.daemon, "daemon", false, "")
+		fs.BoolVar(&inv.dry, "dry", false, "")
+	case "members":
+		fs.BoolVar(&inv.long, "l", false, "")
+	case "forget":
+		fs.StringVar(&inv.node, "node", "", "")
+	}
+	if err := fs.Parse(args); err != nil {
+		return inv, err
+	}
+	rest := fs.Args()
+	switch command {
+	case "":
+		if len(rest) > 0 {
+			if rest[0] == "members" || rest[0] == "forget" {
+				return inv, fmt.Errorf("%s must come first: anchor %s ...", rest[0], rest[0])
+			}
+			return inv, fmt.Errorf("unknown command %q", rest[0])
+		}
+		if inv.dry && inv.daemon {
+			return inv, errors.New("--dry cannot be combined with --daemon")
+		}
+	case "members":
+		if len(rest) > 1 {
+			return inv, errors.New("members takes at most one NODE")
+		}
+		if len(rest) == 1 {
+			inv.node = rest[0]
+		}
+	case "forget":
+		if len(rest) == 0 {
+			return inv, errors.New("forget needs at least one HOST")
+		}
+		inv.hosts = rest
+	}
+	return inv, nil
+}
+
+const usage = `usage: anchor [-config PATH] [--daemon | --dry]
+       anchor members [-config PATH] [-l] [NODE]
+       anchor forget  [-config PATH] [-node NODE] HOST [HOST...]`
+
+func main() {
+	inv, err := parseArgs(os.Args[1:])
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "anchor: %v\n%s\n", err, usage)
 		os.Exit(1)
 	}
 
-	cfg, err := config.Load(*cfgPath)
+	cfg, err := config.Load(inv.config)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "anchor: %v\n", err)
 		os.Exit(1)
 	}
+
+	if inv.command != "" {
+		os.Exit(runCommand(cfg, inv))
+	}
+	dry, daemonMode := &inv.dry, &inv.daemon
 
 	// In --dry mode stdout carries Ansible's diff, so logs go to stderr.
 	logOut := os.Stdout
@@ -88,6 +163,35 @@ func main() {
 			os.Exit(1)
 		}
 	}
+}
+
+// runCommand runs members or forget once (specs/14_members_forget.md).
+func runCommand(cfg *config.Config, inv invocation) int {
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
+	defer cancel()
+
+	awscfg, err := cfg.BuildAWSConfig(ctx)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "anchor: AWS config: %v\n", err)
+		return 1
+	}
+	api := dynamodb.NewFromConfig(awscfg)
+	tables := fleet.Tables{State: cfg.State.DynamoDBTable, Facts: cfg.FactsTable()}
+	node := inv.node
+	if node == "" {
+		node = cfg.Daemon.Node
+	}
+
+	if inv.command == "members" {
+		err = fleet.Members(ctx, api, tables, node, inv.long, os.Stdout, os.Stderr)
+	} else {
+		err = fleet.Forget(ctx, api, tables, node, inv.hosts, os.Stdout)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "anchor: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 // loadHostKey loads the host key, creating it when missing; --dry never

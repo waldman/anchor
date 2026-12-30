@@ -90,6 +90,25 @@ type NetworkInspector interface {
 Real implementation: `net.Interfaces()` plus `/proc/net/route`.
 Mock implementation: returns a fixed value or error.
 
+## `fleet.DynamoAPI`
+
+The table access of `anchor members` and `anchor forget` (spec 14), which read
+and delete where `StateStore` only writes:
+
+```go
+type DynamoAPI interface {
+    Query(ctx, *dynamodb.QueryInput, ...func(*dynamodb.Options)) (*dynamodb.QueryOutput, error)
+    GetItem(ctx, *dynamodb.GetItemInput, ...func(*dynamodb.Options)) (*dynamodb.GetItemOutput, error)
+    DeleteItem(ctx, *dynamodb.DeleteItemInput, ...func(*dynamodb.Options)) (*dynamodb.DeleteItemOutput, error)
+    BatchWriteItem(ctx, *dynamodb.BatchWriteItemInput, ...func(*dynamodb.Options)) (*dynamodb.BatchWriteItemOutput, error)
+}
+```
+
+Real implementation: `*dynamodb.Client`, unwrapped.
+Mock implementation: both tables in memory, serving the `node-index` and facts
+partition queries with pagination, and able to return unprocessed batch items
+or fail a call.
+
 ## `Config`
 
 Not an interface — a plain struct loaded once at startup:
@@ -146,9 +165,13 @@ runner    := runner.NewAnsibleRunner(cfg, hostkey.DefaultPath)
 store     := state.NewCompositeStore(cfg)   // local + DynamoDB
 inspector := netinfo.NewInspector()
 
-daemon := daemon.New(cfg, s3Client, runner, store, inspector, key.PublicKey())
+daemon := daemon.New(cfg, s3Client, runner, store, inspector, key.ID(), key.PublicKey())
 daemon.Run(ctx)
 ```
+
+`anchor members` and `anchor forget` load the config only, and pass a
+`*dynamodb.Client` to `fleet.Members` / `fleet.Forget`; they never load the host
+key.
 
 The daemon core (`daemon.New`) depends only on the interfaces — not on any
 concrete implementation. This makes the core fully testable with mocks.
