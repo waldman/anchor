@@ -26,7 +26,8 @@ The state table is keyed by this id, not by hostname. So:
 - **Nobody hands out ids.** They come from the keys, so they are unique across the
   fleet without coordination.
 - **The id follows the key.** Delete `host.key`, or rebuild the machine, and it
-  comes back as a new host. Its old record stays until its TTL passes.
+  comes back as a new host. Its old record stays until its TTL passes, or until
+  [`anchor forget`](operations.md#forget) removes it.
 - **A copied key is one host.** Two machines with the same `host.key` write the
   same record and overwrite each other. Delete the key before taking an image.
 
@@ -46,7 +47,8 @@ they tell same-name hosts apart: which one is new, and which one to look at.
 ## Naming a host: hostname or id
 
 **People keep typing hostnames.** Wherever a host is named, a hostname works:
-canary lists, and the `host=` option of the [`anchor_facts`](facts.md) lookup.
+canary lists, the `host=` option of the [`anchor_facts`](facts.md) lookup, and
+[`anchor forget`](operations.md#forget). `anchor members` shows the short ids.
 
 An id is only needed to pick one of several hosts with the same name. Then a
 **short id** is enough, as with git commits: the first 7 characters, or any

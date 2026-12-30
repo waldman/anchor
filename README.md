@@ -122,6 +122,10 @@ anchor -config /etc/anchor/anchor.toml --daemon
 
 # Dry run: show what applying would change, change nothing (like puppet --noop)
 anchor -config /etc/anchor/anchor.toml --dry
+
+# List this host's node, and remove dead hosts (like puppet node deactivate)
+anchor members
+anchor forget 8be0d47          # a hostname, or a short id from members
 ```
 
 `--dry` runs `ansible-playbook --check --diff` once against this host's desired
@@ -286,7 +290,9 @@ the [`anchor_hosts`](https://github.com/waldman/ansible-collection-anchor) looku
 plugin.
 
 A host is a member as long as its record is in the table, that is until
-`ttl_days` after its last write. Keep `reconcile = true` so every poll renews it.
+`ttl_days` after its last write, or until `anchor forget` removes it (see
+[Removing dead hosts](docs/operations.md#forget)). Keep `reconcile = true` so every
+poll renews it.
 See [`specs/10_networking.md`](specs/10_networking.md).
 
 ---
