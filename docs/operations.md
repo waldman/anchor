@@ -78,7 +78,7 @@ and keeps `anchor.toml`, the host key and the local state as they are:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/waldman/anchor/master/install.sh | bash \
-  -s -- --upgrade --version 0.5.0
+  -s -- --upgrade --version 0.6.0
 ```
 
 - **Omit `--version`** for the latest release.
