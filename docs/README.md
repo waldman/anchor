@@ -56,6 +56,9 @@ Ansible everywhere, with S3 as the control plane.
 6. **[facts.md](facts.md)** — how one host hands a value it created (a key, a
    cluster id, join details) to other hosts, encrypted for each reader. Read
    before writing a role whose hosts depend on each other's state.
+7. **[identity.md](identity.md)** — how hosts are told apart (by key, not by
+   hostname) and named (hostname or short id). Read before running hosts that
+   share a hostname, or upgrading to v0.6.0.
 
 **AWS setup** (bucket, tables, index, permissions) is in
 [operations.md](operations.md#aws-setup).

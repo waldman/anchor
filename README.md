@@ -206,9 +206,10 @@ metadata, `host_vars/` is per-machine data.
 Create `canary/<node>.txt` before flipping `current`:
 
 ```
-# canary.txt — one hostname per line, exact match
+# canary.txt — one hostname or id (7+ hex characters) per line, exact match
 web-01.example.com
 web-02.example.com
+3f9a2c1
 ```
 
 Absent = all machines apply. Empty = no machines apply (emergency block).
@@ -229,7 +230,9 @@ Anchor writes one record per machine to DynamoDB after every run (with
 reconcile on, once per poll):
 
 ```
-hostname        (PK)   web-01.example.com
+id              (PK)   SHA-256 of the host's public key
+hostname               web-01.example.com (not unique)
+first_run_time         2026-08-01T09:12:44Z (first write of this record)
 node                   home/production/web_server
 sha                    abc1234def5678
 status                 success / failed / skipped
@@ -248,9 +251,9 @@ Create the table before first use:
 ```bash
 aws dynamodb create-table \
   --table-name fleet-state \
-  --attribute-definitions AttributeName=hostname,AttributeType=S AttributeName=node,AttributeType=S \
-  --key-schema AttributeName=hostname,KeyType=HASH \
-  --global-secondary-indexes 'IndexName=node-index,KeySchema=[{AttributeName=node,KeyType=HASH},{AttributeName=hostname,KeyType=RANGE}],Projection={ProjectionType=ALL}' \
+  --attribute-definitions AttributeName=id,AttributeType=S AttributeName=node,AttributeType=S \
+  --key-schema AttributeName=id,KeyType=HASH \
+  --global-secondary-indexes 'IndexName=node-index,KeySchema=[{AttributeName=node,KeyType=HASH},{AttributeName=id,KeyType=RANGE}],Projection={ProjectionType=ALL}' \
   --billing-mode PAY_PER_REQUEST \
   --region us-east-1
 ```
@@ -301,6 +304,9 @@ Anchor passes these extra-vars to every `ansible-playbook` run:
 | `anchor_state_table` | always | `[state].dynamodb_table` |
 | `anchor_aws_region` | always | `[aws].region` |
 | `anchor_secret_prefix` | `[secrets].prefix` is set | `[secrets].prefix` |
+| `anchor_host_key` | the host key exists | `/etc/anchor/host.key` |
+| `anchor_id` | the host key exists | the host's id, the hash of its public key |
+| `anchor_facts_table` | always | `[state].dynamodb_table` + `-facts` |
 
 The recommended convention: **one Secrets Manager secret per node**, named
 `<prefix>/<anchor_node>`, valued as a flat JSON object of `UPPER_SNAKE_CASE`
